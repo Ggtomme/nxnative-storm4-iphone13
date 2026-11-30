@@ -1,4 +1,4 @@
-name: NxNative - Naruto Storm 4 (Clean UI + Fix Title/Black Model)
+name: NxNative - Naruto Storm 4 (iPhone 13)
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ on:
         type: string
         default: "01006CF00CF60000"
       low_memory_mode:
-        description: "Enable extra memory and GPU load reduction flags for older iPhones"
+        description: "Lower resolution (handheld mode) and cap at 30 fps for older iPhones"
         required: true
         type: choice
         default: "true"
@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 360
 
     steps:
@@ -61,6 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install xcodegen zstd spirv-cross glslang unar
+          xcodebuild -downloadComponent MetalToolchain || true
           python -m pip install --upgrade pip
           python -m pip install \
             lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
@@ -203,58 +204,10 @@ jobs:
           process_download("dlc")
           PY
 
-      - name: Patch MTL4FXTemporalScaler compatibility in nvn_mtl.m
-        shell: bash
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import re
-          from pathlib import Path
-
-          for path in Path('.').rglob('nvn_mtl.m'):
-              text = path.read_text(encoding='utf-8', errors='replace')
-              orig = text
-
-              text = re.sub(
-                  r'\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*sc\.reactiveMaskTextureUsage\s*;',
-                  r'\1 = 0;',
-                  text,
-              )
-              text = re.sub(
-                  r'\bsc\.reactiveMaskTextureUsage\b',
-                  '0',
-                  text,
-              )
-
-              props = [
-                  'colorContentOffsetX',
-                  'colorContentOffsetY',
-                  'depthContentOffsetX',
-                  'depthContentOffsetY',
-                  'motionContentOffsetX',
-                  'motionContentOffsetY',
-                  'reactiveMaskContentOffsetX',
-                  'reactiveMaskContentOffsetY',
-                  'outputOffsetX',
-                  'outputOffsetY',
-              ]
-              for prop in props:
-                  text = re.sub(
-                      rf'\bsc\.{prop}\s*=\s*([^;]+);',
-                      r'(void)(\1);',
-                      text,
-                  )
-
-              if text != orig:
-                  path.write_text(text, encoding='utf-8')
-                  print(f"Patched MTL4FXTemporalScaler properties in {path}")
-          PY
-
-      - name: Build Unsigned IPA for iPhone 13 (Split RomFS + RAM 4GB Opt)
+      - name: Build Unsigned IPA for iPhone 13 (Split RomFS)
         env:
           DM_GAME: ${{ inputs.profile_id }}
           DM_COPY_ROMFS: "NO"
-          DM_ALLOW_OTHER_METAL: "1"
           LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
         shell: bash
         run: |
@@ -265,23 +218,18 @@ jobs:
           cat <<'EOF' > "$RUNNER_TEMP/bc.env"
           DM_PROF_TEX_BC_CPU=1
           DM_SHOW_FPS=1
-          DM_PRESENT_SNAP=1
-          DM_METAL_HUD=0
-          DM_SHADER_CACHE=1
-          DM_GL_FALLBACK_SHADER=1
-          DM_SKIP_MISSING_SHADER_ABORT=1
-          DM_ENTRY_FAST_LOAD=1
           EOF
 
           if [[ "${LOW_MEMORY_MODE:-true}" == "true" ]]; then
             cat <<'EOF' >> "$RUNNER_TEMP/bc.env"
-          DM_PRESENT_UPSCALE=1
-          DM_NVN_ENC_THREAD=0
-          DM_PSO_PREBUILD=0
+          DM_OPMODE=0
+          DM_PRESENT_UPSCALE=off
+          DM_FPS_TARGET=30
           EOF
           fi
 
-          cp "$RUNNER_TEMP/bc.env" "$RUNNER_TEMP/env.txt"
+          echo "--- env baked into the app ---"
+          cat "$RUNNER_TEMP/bc.env"
 
           if [[ -f "$GAME_DIR/game.nsp" ]]; then
             mv "$GAME_DIR/game.nsp" "$GAME_DIR/Game [$DM_GAME][v0].nsp"
@@ -308,31 +256,24 @@ jobs:
               -k "$RUNNER_TEMP/nxnative/prod.keys" \
               -o "$OUTPUT" \
               "${ROMFS_ARGS[@]}" \
-              --env-file "$RUNNER_TEMP/bc.env" \
-              --allow-other-metal; then
+              --env-file "$RUNNER_TEMP/bc.env"; then
               echo "--romfs separate failed; retrying with --romfs bundle..."
               python "$BUILD_SCRIPT" \
                 "$GAME_DIR" \
                 -k "$RUNNER_TEMP/nxnative/prod.keys" \
                 -o "$OUTPUT" \
                 --romfs bundle \
-                --env-file "$RUNNER_TEMP/bc.env" \
-                --allow-other-metal
+                --env-file "$RUNNER_TEMP/bc.env"
             fi
           else
             python "$BUILD_SCRIPT" \
               "$GAME_DIR" \
               -k "$RUNNER_TEMP/nxnative/prod.keys" \
               -o "$OUTPUT" \
-              --env-file "$RUNNER_TEMP/bc.env" \
-              --allow-other-metal
+              --env-file "$RUNNER_TEMP/bc.env"
           fi
 
-          STAGE_DIR="$RUNNER_TEMP/ipa_env_stage"
-          rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR/Documents"
-          cp "$RUNNER_TEMP/env.txt" "$STAGE_DIR/Documents/env.txt"
-          (cd "$STAGE_DIR" && zip -u "$OUTPUT" "Documents/env.txt")
+          ls -lh "$OUTPUT"
 
       - name: Collect RomFS External Data
         if: always()
@@ -347,7 +288,7 @@ jobs:
             cp "$f" "$OUT/$i-$(basename "$f")"
           done < <(
             find "$RUNNER_TEMP/GameFiles" "$RUNNER_TEMP/nxnative" -type f \
-              \( -name 'romfs.img' -o -name 'RomFS.img' -o -name '*.pak' -o -name '*.ucas' -o -name '*.utoc' \) 2>/dev/null || true
+              \( -name 'romfs.img' -o -name 'RomFS.img' \) 2>/dev/null || true
           )
           ls -lh "$OUT" || true
 
@@ -358,6 +299,7 @@ jobs:
           name: NxNative-NarutoStorm4-IPA
           path: ${{ runner.temp }}/NxNative.ipa
           if-no-files-found: error
+          retention-days: 1
 
       - name: Upload Game RomFS/Data
         if: always()
@@ -366,3 +308,12 @@ jobs:
           name: NxNative-RomFS
           path: ${{ runner.temp }}/romfs-out/
           if-no-files-found: ignore
+          retention-days: 1
+
+      - name: Clean up downloaded files and keys
+        if: always()
+        shell: bash
+        run: |
+          rm -rf \
+            "$RUNNER_TEMP/nxnative" \
+            "$RUNNER_TEMP/GameFiles"
