@@ -334,7 +334,7 @@ jobs:
           cp "$RUNNER_TEMP/env.txt" "$STAGE_DIR/Documents/env.txt"
           (cd "$STAGE_DIR" && zip -u "$OUTPUT" "Documents/env.txt")
 
-- name: Collect RomFS External Data
+      - name: Collect RomFS External Data
         if: always()
         shell: bash
         run: |
@@ -351,7 +351,7 @@ jobs:
           )
           ls -lh "$OUT" || true
 
-- name: Upload Completed IPA
+      - name: Upload Completed IPA
         if: success()
         uses: actions/upload-artifact@v4
         with:
@@ -359,7 +359,7 @@ jobs:
           path: ${{ runner.temp }}/NxNative.ipa
           if-no-files-found: error
 
-- name: Upload Game RomFS/Data
+      - name: Upload Game RomFS/Data
         if: always()
         uses: actions/upload-artifact@v4
         with:
