@@ -304,8 +304,7 @@ jobs:
             -k "$RUNNER_TEMP/nxnative/prod.keys" \
             -o "$OUTPUT" \
             "${ROMFS_ARGS[@]}" \
-            --env-file "$RUNNER_TEMP/bc.env" \
-            --allow-other-metal
+            --env-file "$RUNNER_TEMP/bc.env"
 
           ls -lh "$OUTPUT"
 
@@ -351,7 +350,7 @@ jobs:
           name: NxNative-NarutoStorm4-IPA
           path: ${{ runner.temp }}/NxNative.ipa
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 5
 
       - name: Upload Game RomFS/Data
         if: always()
@@ -360,7 +359,7 @@ jobs:
           name: NxNative-RomFS
           path: ${{ runner.temp }}/romfs-out/
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 3
           compression-level: 0
 
       - name: Upload diagnostics
