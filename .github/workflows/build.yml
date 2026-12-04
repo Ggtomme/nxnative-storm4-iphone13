@@ -103,6 +103,24 @@ jobs:
           { xcodebuild -version; xcrun metal --version; } > "$D/tools.txt" 2>&1 || true
           cat "$D/tools.txt"
 
+      - name: Record GL shader tool usage
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          GL="$(find . -name gl_shaders.py -not -path './.git/*' | head -n 1)"
+          echo "gl_shaders.py: ${GL:-not found}" | tee "$D/gl_tool.txt"
+          if [[ -n "$GL" ]]; then
+            python "$GL" --help >> "$D/gl_tool.txt" 2>&1
+            sed -n '1,150p' "$GL" > "$D/gl_shaders_head.txt"
+          fi
+          grep -rIl "DM_GL_CAPTURE" . --include='*.md' --include='*.py' --include='*.m' --include='*.c' --include='*.h' 2>/dev/null | head -n 40 > "$D/gl_capture_refs.txt"
+          grep -rIh "DM_GL_CAPTURE" . --include='*.md' 2>/dev/null | head -n 60 > "$D/gl_capture_docs.txt"
+          grep -rIn "gl_shaders" scripts dm/games 2>/dev/null | head -n 60 > "$D/gl_shaders_callers.txt"
+          ls -la "$D"
+          exit 0
+
       - name: Download game files and keys
         env:
           GAME_URL: ${{ secrets.Game_URL }}
@@ -369,7 +387,7 @@ jobs:
           name: NxNative-Diagnostics
           path: ${{ runner.temp }}/diag/
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 5
 
       - name: Upload build logs, survey and game profile
         if: always()
@@ -381,7 +399,7 @@ jobs:
             ${{ runner.temp }}/GameFiles/*_build/profile/
             ${{ runner.temp }}/GameFiles/*_survey/survey.md
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 5
 
       - name: Clean up downloaded files and keys
         if: always()
