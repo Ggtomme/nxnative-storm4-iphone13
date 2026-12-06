@@ -126,6 +126,31 @@ jobs:
           ls -la "$D"
           exit 0
 
+      - name: Record how the packer plans a GL shader capture
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          S=scripts/build_ipa_from_nsp.py
+          grep -n "gl_capture" "$S" | head -n 150 > "$D/packer_gl_capture_lines.txt"
+          N="$(grep -n 'def capture_shaders' "$S" | head -n 1 | cut -d: -f1)"
+          if [[ -n "$N" ]]; then
+            sed -n "${N},$((N+190))p" "$S" > "$D/packer_capture_shaders.txt"
+          else
+            echo "def capture_shaders not found" > "$D/packer_capture_shaders.txt"
+          fi
+          sed -n '4320,4480p' "$S" > "$D/packer_gl_section.txt"
+          : > "$D/gl_capture_samples.txt"
+          for f in dm/games/0100CD801CE5E000/gl_capture.tsv dm/games/0100217023F6C000/gl_capture.tsv dm/games/010070E022546000/gl_capture.tsv; do
+            echo "=== $f" >> "$D/gl_capture_samples.txt"
+            head -n 25 "$f" >> "$D/gl_capture_samples.txt" 2>&1
+          done
+          grep -n -i -A8 "GL shaders captured at run time" docs/development.md > "$D/dev_doc_gl_capture.txt" 2>&1
+          grep -n -i "gl_capture" docs/development.md | head -n 60 > "$D/dev_doc_gl_lines.txt" 2>&1
+          ls -la "$D"
+          exit 0
+
       - name: Download game files and keys
         if: ${{ !inputs.diagnostics_only }}
         env:
