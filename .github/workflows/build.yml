@@ -119,6 +119,30 @@ jobs:
           ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
           cat "$D/own_repo_listing.txt"
 
+      - name: Record GL texture creation code (BC handling)
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          cd "$GITHUB_WORKSPACE"
+          grep -rhoE "DM_[A-Z0-9_]*(BC|TEX)[A-Z0-9_]*" dm docs scripts 2>/dev/null | sort | uniq -c | sort -rn | head -n 60 > "$D/env_names_bc_tex.txt"
+          grep -rn "MTLPixelFormatBC" dm/gfx 2>/dev/null | head -n 120 > "$D/bc_pixelformat_uses.txt"
+          grep -rn "bc_soft\|tex_bc_cpu\|BC_CPU\|supportsBCTextureCompression\|has_bc\|no_bc" dm 2>/dev/null | head -n 160 > "$D/bc_fallback_refs.txt"
+          GLF="$(grep -rln 'tex_make' dm/gfx/gl 2>/dev/null | head -n 3)"
+          echo "$GLF" > "$D/gl_tex_files.txt"
+          : > "$D/gl_tex_make.txt"
+          for f in $GLF; do
+            N="$(grep -n 'tex_make' "$f" | head -n 1 | cut -d: -f1)"
+            echo "=== $f (first tex_make at line $N)" >> "$D/gl_tex_make.txt"
+            sed -n "$((N>40?N-40:1)),$((N+150))p" "$f" >> "$D/gl_tex_make.txt"
+          done
+          grep -rn "CompressedTexImage\|COMPRESSED_RGBA_S3TC\|S3TC\|DXT" dm/gfx/gl 2>/dev/null | head -n 80 > "$D/gl_compressed_uses.txt"
+          ls dm/gfx/tex 2>/dev/null > "$D/tex_dir.txt"
+          head -n 80 dm/gfx/tex/bc_soft.h 2>/dev/null > "$D/bc_soft_h_head.txt"
+          ls -la "$D"
+          exit 0
+
       - name: Download game files and keys
         if: ${{ !inputs.diagnostics_only }}
         env:
