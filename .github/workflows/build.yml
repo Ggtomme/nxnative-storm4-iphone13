@@ -24,8 +24,8 @@ on:
         options:
           - "true"
           - "false"
-      try_gl_capture:
-        description: "After the plain build, try again with a GL shader capture table (keeps the plain IPA if it fails)"
+      use_captured_gl_shaders:
+        description: "Use the GLSL files captured on the iPhone (gl_capture.zip in this repo) for a second build"
         required: true
         type: boolean
         default: true
@@ -60,6 +60,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: LNPANDY/NX2Apple
+
+      - name: Checkout this repository (for the captured GL shader files)
+        uses: actions/checkout@v4
+        with:
+          path: own_repo
 
       - name: Select the newest Xcode 27 available
         shell: bash
@@ -103,7 +108,7 @@ jobs:
           set -euo pipefail
           D="$RUNNER_TEMP/diag"
           mkdir -p "$D"
-          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" | head -n 1 || true)"
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" -not -path './own_repo/*' | head -n 1 || true)"
           echo "build script: $BUILD_SCRIPT" | tee "$D/build_script.txt"
           if [[ -n "$BUILD_SCRIPT" ]]; then
             python "$BUILD_SCRIPT" --help > "$D/build_help.txt" 2>&1 || true
@@ -111,21 +116,8 @@ jobs:
           git log -1 --format='%H %cd' > "$D/source_commit.txt" 2>&1 || true
           { xcodebuild -version; xcrun metal --version; } > "$D/tools.txt" 2>&1 || true
           cat "$D/tools.txt"
-
-      - name: Record how the packer handles run-time GL shaders (NVN plus GL)
-        shell: bash
-        run: |
-          set +e
-          D="$RUNNER_TEMP/diag"
-          mkdir -p "$D"
-          S=scripts/build_ipa_from_nsp.py
-          grep -n "nvn_gl\|capture_wanted\|CAPTURE_SECS" "$S" | head -n 80 > "$D/packer_nvn_gl_lines.txt"
-          N="$(grep -n 'nvn_gl' "$S" | tail -n 1 | cut -d: -f1)"
-          if [[ -n "$N" ]]; then
-            sed -n "$((N-12)),$((N+40))p" "$S" > "$D/packer_nvn_gl_last_use.txt"
-          fi
-          ls -la "$D"
-          exit 0
+          ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
+          cat "$D/own_repo_listing.txt"
 
       - name: Download game files and keys
         if: ${{ !inputs.diagnostics_only }}
@@ -272,14 +264,15 @@ jobs:
           df -h "$RUNNER_TEMP" || true
           ls -la "$GAME_DIR"
 
-      - name: Build unsigned IPA for iPhone 13 (separate RomFS, then GL capture)
+      - name: Build unsigned IPA for iPhone 13 (separate RomFS, then captured GL shaders)
         if: ${{ !inputs.diagnostics_only }}
         env:
           DM_GAME: ${{ inputs.profile_id }}
           DM_COPY_ROMFS: "NO"
           LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
           EXTRA_ENV: ${{ inputs.extra_env }}
-          TRY_GL: ${{ inputs.try_gl_capture }}
+          USE_CAP: ${{ inputs.use_captured_gl_shaders }}
+          WORKSPACE: ${{ github.workspace }}
         shell: bash
         run: |
           set -euo pipefail
@@ -320,7 +313,7 @@ jobs:
             mv "$GAME_DIR/update.nsp" "$GAME_DIR/Update [$UPD_ID][v851968].nsp"
           fi
 
-          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" | head -n 1 || true)"
+          BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" -not -path './own_repo/*' | head -n 1 || true)"
           if [[ -z "$BUILD_SCRIPT" ]]; then
             echo "::error::build_ipa_from_nsp.py was not found in this repository."
             exit 1
@@ -364,91 +357,55 @@ jobs:
           cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
           echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
 
-          if [[ "${TRY_GL:-true}" == "true" ]]; then
+          # Collect the GLSL files captured on the iPhone (zip in the repo root,
+          # or loose files in gl_capture_input).
+          CAP_TMP="$RUNNER_TEMP/gl_cap_in"
+          rm -rf "$CAP_TMP"
+          mkdir -p "$CAP_TMP"
+          CAP_COUNT=0
+          if [[ "${USE_CAP:-true}" == "true" ]]; then
+            if [[ -f "$WORKSPACE/own_repo/gl_capture.zip" ]]; then
+              unzip -o -q "$WORKSPACE/own_repo/gl_capture.zip" -d "$CAP_TMP" || true
+            fi
+            if [[ -d "$WORKSPACE/own_repo/gl_capture_input" ]]; then
+              cp -R "$WORKSPACE/own_repo/gl_capture_input/." "$CAP_TMP/" 2>/dev/null || true
+            fi
+            CAP_COUNT="$(find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' | wc -l | tr -d ' ')"
+          fi
+          echo "captured GLSL files found: $CAP_COUNT"
+
+          if [[ "$CAP_COUNT" -gt 0 ]]; then
             PROFILE_DIR="$GAME_DIR/${DM_GAME}_build/profile/${DM_GAME}"
+            VER_DIR="$(find "$GAME_DIR/${DM_GAME}_build/extract" -maxdepth 1 -type d -name 'v*' | head -n 1)"
             echo "profile folder: $PROFILE_DIR"
-            ls -la "$PROFILE_DIR" || true
-
-            # The GLSL shaders the game compiles at run time, from the device log
-            # (10 vertex, 38 fragment), in the order the game asked for them.
-            cat > "$RUNNER_TEMP/gl_keys.txt" <<'EOF'
-          228be46c38a416e1.vert
-          cbd2ef18d5b1af38.frag
-          704099c152f557eb.vert
-          566db9ba4dc284ed.frag
-          41a127ca89d94b21.frag
-          91d5b20a5d6b1216.frag
-          9f694a2949aa8c29.frag
-          063003ce2a1cd5b4.vert
-          12df44e239b6911b.frag
-          f701a0156855aa41.frag
-          d561b75de9f66698.frag
-          6abdd941f3cd8a5a.frag
-          7e9f632eb6ad5c75.vert
-          dca4eeaf19359313.frag
-          56a58d0bb6804b09.frag
-          8d38db9717a9e1b4.frag
-          cd331890a5afe668.vert
-          1bb91c7a5fe8216d.frag
-          74f2057c69f4365f.frag
-          cf1f14788ef94b73.frag
-          325d9e9cd70710a9.vert
-          7cb353c324fbd69f.frag
-          a499d1bd148f49e4.frag
-          6529e6b303a66138.frag
-          29e05f43603f55ed.vert
-          af5912fdf1e72361.frag
-          7fd8b0b36a11f8cf.frag
-          036c61e272820fff.frag
-          4c78aa473021b3b9.frag
-          cb75059a39c70fb8.frag
-          5b5f71160900e516.frag
-          71bbe517b2635128.frag
-          dceca8f75da40a92.frag
-          9d3299a959836e7f.frag
-          12ef5cc8d882f095.frag
-          dd178a7730466a46.frag
-          b138538c83976d29.vert
-          475c2b98e8eb4efb.frag
-          77ec3343a94f2ef5.frag
-          58cf1fb1747108f7.frag
-          1f2832df87f556be.vert
-          b767e12767671b1b.frag
-          a02f53dedafa29ea.frag
-          e03d19e31a1a13c1.frag
-          7cae769df9e09082.vert
-          a9ac26a3c4096664.frag
-          e1c6ec5701ef26df.frag
-          7c1366486a0e18bb.frag
-          EOF
-
-            GL_OK=0
-            for N in 48 12; do
-              echo "=== run 2: GL capture, first $N listed shaders ==="
+            echo "version folder: $VER_DIR"
+            if [[ -z "$VER_DIR" ]]; then
+              echo "no extracted version folder found; skipping the GL build" >> "$D/gl_capture_result.txt"
+            else
+              mkdir -p "$VER_DIR/gl_capture"
+              find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' \
+                -exec cp {} "$VER_DIR/gl_capture/" \;
               {
-                echo "# GLSL shaders the UI of NARUTO SHIPPUDEN: ULTIMATE NINJA STORM 4 compiles at run time (from a device log); <key>.vert / <key>.frag, key = sha256(GLSL)[:16]"
-                head -n "$N" "$RUNNER_TEMP/gl_keys.txt"
+                echo "# GLSL sources captured on the iPhone with DM_GL_CAPTURE; <key>.vert / <key>.frag"
+                (cd "$VER_DIR/gl_capture" && ls | grep -E '^[0-9a-f]{16}\.(vert|frag)$' | LC_ALL=C sort)
               } > "$PROFILE_DIR/gl_capture.tsv"
+              COUNT="$(grep -vc '^#' "$PROFILE_DIR/gl_capture.tsv" || true)"
+              echo "using $COUNT captured GLSL sources"
+
+              echo "=== run 2: build with the captured GL shaders ==="
               if run_packer "$RUNNER_TEMP/NxNative-gl.ipa"; then
                 cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run2_ok.log"
                 cp "$RUNNER_TEMP/NxNative-gl.ipa" "$OUTPUT"
-                GL_OK="$N"
-                break
+                echo "run 2 (captured GL shaders, $COUNT sources): ok - NxNative.ipa is this build" >> "$D/gl_capture_result.txt"
               else
-                cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run2_failed_$N.log"
+                cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run2_failed.log"
                 rm -f "$PROFILE_DIR/gl_capture.tsv"
-                echo "run 2 with $N listed shaders: failed" >> "$D/gl_capture_result.txt"
+                cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
+                echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
               fi
-            done
-
-            if [[ "$GL_OK" -gt 0 ]]; then
-              echo "run 2 (GL capture, first $GL_OK listed shaders): ok - NxNative.ipa is this build" >> "$D/gl_capture_result.txt"
-            else
-              cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
-              echo "GL capture did not work - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
             fi
           else
-            echo "GL capture not requested" >> "$D/gl_capture_result.txt"
+            echo "no captured GLSL files found (gl_capture.zip in the repo root), or the option is off: plain build only" >> "$D/gl_capture_result.txt"
           fi
 
           cat "$D/gl_capture_result.txt"
@@ -521,4 +478,5 @@ jobs:
           rm -rf \
             "$RUNNER_TEMP/nxnative" \
             "$RUNNER_TEMP/GameFiles" \
+            "$RUNNER_TEMP/gl_cap_in" \
             "$RUNNER_TEMP/release-files"
