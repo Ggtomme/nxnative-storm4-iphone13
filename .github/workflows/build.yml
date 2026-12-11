@@ -414,7 +414,7 @@ jobs:
               case MTLPixelFormatBC4_RUnorm: return 4;
               case MTLPixelFormatBC5_RGUnorm: return 5;
               case MTLPixelFormatBC4_RSnorm: case MTLPixelFormatBC5_RGSnorm:
-              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUFloat:
+              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat:
               case MTLPixelFormatBC7_RGBAUnorm: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 9;
               default: return 0;
               }
@@ -427,7 +427,7 @@ jobs:
               case MTLPixelFormatBC4_RSnorm: return MTLPixelFormatR8Snorm;
               case MTLPixelFormatBC5_RGUnorm: return MTLPixelFormatRG8Unorm;
               case MTLPixelFormatBC5_RGSnorm: return MTLPixelFormatRG8Snorm;
-              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUFloat: return MTLPixelFormatRGBA16Float;
+              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat: return MTLPixelFormatRGBA16Float;
               default: return pf;
               }
           }
