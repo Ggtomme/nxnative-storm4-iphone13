@@ -17,10 +17,10 @@ on:
         type: string
         default: "01006CF00CF60000"
       low_memory_mode:
-        description: "Lower resolution (handheld mode) and cap at 30 fps for older iPhones"
+        description: "true = lock handheld mode, no upscale and 30 fps into the app. false = bake none of them, so resolution and fps can be changed in the app"
         required: true
         type: choice
-        default: "true"
+        default: "false"
         options:
           - "true"
           - "false"
@@ -34,6 +34,11 @@ on:
         required: true
         type: boolean
         default: true
+      publish_romfs:
+        description: "Also publish RomFS.img in the release (split into 1.9 GB parts because GitHub allows 2 GB per file)"
+        required: true
+        type: boolean
+        default: false
       diagnostics_only:
         description: "Only collect tool diagnostics (no game download, no IPA build)"
         required: true
@@ -473,7 +478,7 @@ jobs:
           DM_SHOW_FPS=1
           EOF
 
-          if [[ "${LOW_MEMORY_MODE:-true}" == "true" ]]; then
+          if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
             cat <<'EOF' >> "$ENVF"
           DM_OPMODE=0
           DM_PRESENT_UPSCALE=off
@@ -633,6 +638,7 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH_ROMFS: ${{ inputs.publish_romfs }}
         shell: bash
         run: |
           set +e
@@ -645,6 +651,29 @@ jobs:
           fi
           if [[ -s "$RUNNER_TEMP/NxNative-plain.ipa" ]] && ! cmp -s "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/NxNative-plain.ipa"; then
             cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUT/NxNative-plain.ipa"
+          fi
+
+          # RomFS.img (separate RomFS build). GitHub allows at most 2 GiB per release file,
+          # so a bigger image is cut into 1900 MiB parts. Join them again with:
+          #   Mac/Linux: cat RomFS.img.part-* > RomFS.img
+          #   Windows:   copy /b RomFS.img.part-aa+RomFS.img.part-ab+... RomFS.img
+          mkdir -p "$RUNNER_TEMP/diag"
+          find "$RUNNER_TEMP" -path "$OUT" -prune -o -type f -iname '*romfs*' -exec ls -l {} + > "$RUNNER_TEMP/diag/romfs_search.txt" 2>&1
+          if [[ "${PUBLISH_ROMFS:-false}" == "true" ]]; then
+            ROMFS="$(find "$RUNNER_TEMP" -path "$OUT" -prune -o -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) -print 2>/dev/null | head -n 1)"
+            if [[ -n "$ROMFS" ]]; then
+              echo "RomFS found: $ROMFS"
+              RSIZE="$(wc -c < "$ROMFS" | tr -d ' ')"
+              echo "RomFS size: $RSIZE bytes"
+              shasum -a 256 "$ROMFS" | awk '{print $1 "  RomFS.img"}' > "$OUT/RomFS.sha256.txt"
+              if [[ "$RSIZE" -gt 2000000000 ]]; then
+                split -b 1900m "$ROMFS" "$OUT/RomFS.img.part-" && rm -f "$ROMFS"
+              else
+                mv "$ROMFS" "$OUT/RomFS.img"
+              fi
+            else
+              echo "RomFS.img was not found (see diag/romfs_search.txt)"
+            fi
           fi
 
           if [[ -d "$RUNNER_TEMP/diag" ]]; then
