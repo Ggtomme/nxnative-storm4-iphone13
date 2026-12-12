@@ -129,6 +129,30 @@ jobs:
           ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
           cat "$D/own_repo_listing.txt"
 
+      - name: Collect touch-control source files (for button theming)
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          T="$D/touch_src"
+          mkdir -p "$T"
+          {
+            grep -rIl --exclude-dir=own_repo --exclude-dir=.git \
+              -e 'Drag or pinch a control' -e 'Floating stick' . 2>/dev/null
+            grep -rIl --exclude-dir=own_repo --exclude-dir=.git \
+              --include='*.swift' --include='*.m' --include='*.mm' --include='*.h' --include='*.cpp' \
+              -e '"ZL"' -e '"ZR"' . 2>/dev/null
+          } | sort -u | head -n 25 > "$D/touch_files.txt"
+          cat "$D/touch_files.txt"
+          while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            if [[ "$(wc -c < "$f")" -lt 400000 ]]; then
+              cp "$f" "$T/$(echo "$f" | sed 's|^\./||; s|/|__|g')"
+            fi
+          done < "$D/touch_files.txt"
+          ls -la "$T"
+          exit 0
+
       - name: Download game files and keys
         if: ${{ !inputs.diagnostics_only }}
         env:
