@@ -39,6 +39,11 @@ on:
         required: true
         type: boolean
         default: false
+      naruto_ui_theme:
+        description: "Black and orange touch buttons, with Naruto icons (shuriken, kunai, spiral, flame) on A/B/X/Y"
+        required: true
+        type: boolean
+        default: true
       diagnostics_only:
         description: "Only collect tool diagnostics (no game download, no IPA build)"
         required: true
@@ -307,6 +312,7 @@ jobs:
           EXTRA_ENV: ${{ inputs.extra_env }}
           USE_CAP: ${{ inputs.use_captured_gl_shaders }}
           PATCH_GL: ${{ inputs.patch_gl_bc }}
+          NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
         run: |
@@ -497,6 +503,126 @@ jobs:
           print("patched", path)
           NOBC_PATCH_PY_EOF
 
+          cat > "$GLPATCH/nx_icons.h" <<'NX_ICONS_EOF'
+          static inline CGPoint nxPt(CGPoint c, CGFloat s, CGFloat k, CGFloat x, CGFloat y) {   // icon-local (x, y) to a point, the icon turned by k radians
+              return CGPointMake(c.x + s * (x * cos(k) - y * sin(k)), c.y + s * (x * sin(k) + y * cos(k)));
+          }
+          // Face-key icons: 0 shuriken, 1 kunai, 2 spiral (stroked, *strokeW gets its line width), 3 flame. r = the key's radius
+          static CGPathRef nxIconPath(int kind, CGPoint c, CGFloat r, CGFloat *strokeW) {
+              CGMutablePathRef p = CGPathCreateMutable();
+              CGFloat s = r * 0.56; *strokeW = 0;
+              if (kind == 0) {   // shuriken: four blades around a hole
+                  for (int i = 0; i < 4; i++) {
+                      CGFloat a = i * M_PI_2;
+                      CGPoint tip = nxPt(c, s, a, 1.0, 0), inn = nxPt(c, s, a, 0.29, 0.18);
+                      if (i == 0) CGPathMoveToPoint(p, NULL, tip.x, tip.y); else CGPathAddLineToPoint(p, NULL, tip.x, tip.y);
+                      CGPathAddLineToPoint(p, NULL, inn.x, inn.y);
+                  }
+                  CGPathCloseSubpath(p);
+                  CGPathAddEllipseInRect(p, NULL, CGRectMake(c.x - s * 0.15, c.y - s * 0.15, s * 0.30, s * 0.30));
+              } else if (kind == 1) {   // kunai: blade, handle and ring, turned 45 degrees
+                  static const CGFloat v[7][2] = {{0, -1.0}, {0.30, -0.25}, {0.12, 0.15}, {0.12, 0.62}, {-0.12, 0.62}, {-0.12, 0.15}, {-0.30, -0.25}};
+                  CGFloat k = M_PI_4; s *= 1.02;
+                  for (int i = 0; i < 7; i++) { CGPoint q = nxPt(c, s, k, v[i][0], v[i][1]); if (i == 0) CGPathMoveToPoint(p, NULL, q.x, q.y); else CGPathAddLineToPoint(p, NULL, q.x, q.y); }
+                  CGPathCloseSubpath(p);
+                  CGPoint rc = nxPt(c, s, k, 0, 0.84);
+                  CGPathAddEllipseInRect(p, NULL, CGRectMake(rc.x - s * 0.22, rc.y - s * 0.22, s * 0.44, s * 0.44));
+                  CGPathAddEllipseInRect(p, NULL, CGRectMake(rc.x - s * 0.10, rc.y - s * 0.10, s * 0.20, s * 0.20));
+              } else if (kind == 2) {   // spiral, from the middle outwards
+                  for (int i = 0; i <= 72; i++) {
+                      CGFloat t = i / 72.0, a = t * 2.4 * 2 * M_PI + M_PI, rad = 0.08 + 0.92 * t;
+                      CGPoint q = CGPointMake(c.x + s * rad * cos(a), c.y + s * rad * sin(a));
+                      if (i == 0) CGPathMoveToPoint(p, NULL, q.x, q.y); else CGPathAddLineToPoint(p, NULL, q.x, q.y);
+                  }
+                  *strokeW = s * 0.22;
+              } else {   // flame
+                  s *= 1.05;
+                  #define NXF(px, py) nxPt(c, s, 0, px, py).x, nxPt(c, s, 0, px, py).y
+                  CGPathMoveToPoint(p, NULL, NXF(0.02, -1.0));
+                  CGPathAddCurveToPoint(p, NULL, NXF(0.10, -0.55), NXF(0.72, -0.20), NXF(0.60, 0.38));
+                  CGPathAddCurveToPoint(p, NULL, NXF(0.52, 0.82), NXF(0.22, 1.0), NXF(0.0, 1.0));
+                  CGPathAddCurveToPoint(p, NULL, NXF(-0.24, 1.0), NXF(-0.62, 0.82), NXF(-0.62, 0.34));
+                  CGPathAddCurveToPoint(p, NULL, NXF(-0.62, -0.02), NXF(-0.40, -0.14), NXF(-0.32, -0.40));
+                  CGPathAddCurveToPoint(p, NULL, NXF(-0.20, -0.30), NXF(-0.10, -0.50), NXF(0.02, -1.0));
+                  CGPathCloseSubpath(p);
+                  CGPathMoveToPoint(p, NULL, NXF(0.0, 0.34));
+                  CGPathAddCurveToPoint(p, NULL, NXF(0.20, 0.52), NXF(0.30, 0.72), NXF(0.0, 0.86));
+                  CGPathAddCurveToPoint(p, NULL, NXF(-0.30, 0.72), NXF(-0.20, 0.52), NXF(0.0, 0.34));
+                  CGPathCloseSubpath(p);
+                  #undef NXF
+              }
+              return p;
+          }
+          NX_ICONS_EOF
+
+          cat > "$GLPATCH/apply_naruto_ui.py" <<'NX_UI_PY_EOF'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/ios/Sources/DmGamepad.m")
+          src = path.read_text(encoding="utf-8")
+          if "nxIconPath(" in src:
+              print("already patched"); sys.exit(0)
+
+          ICONS = Path(__file__).with_name("nx_icons.h").read_text()
+
+          HELPERS = r'''// ---- Black and orange touch controls with Naruto icons on A / B / X / Y ----
+          static UIColor *nxCol(int w, CGFloat a) {
+              switch (w) {
+              case 0: return [UIColor colorWithRed:0.04 green:0.03 blue:0.02 alpha:0.62 * a];   // key, idle: near black
+              case 1: return [UIColor colorWithRed:1.0 green:0.50 blue:0.0 alpha:0.92 * a];     // key, pressed: orange
+              case 2: return [UIColor colorWithRed:1.0 green:0.55 blue:0.05 alpha:0.85 * a];    // rim
+              case 3: return [UIColor colorWithRed:0.04 green:0.03 blue:0.02 alpha:0.30 * a];   // stick ring fill
+              case 4: return [UIColor colorWithRed:1.0 green:0.62 blue:0.12 alpha:0.98 * a];    // labels and icons
+              default: return [UIColor colorWithRed:0.04 green:0.03 blue:0.02 alpha:0.95 * a];  // label on a pressed key
+              }
+          }
+          ''' + ICONS + r'''static void nxPlaceIcon(CAShapeLayer *l, int kind, CGPoint c, CGFloat r) {
+              CGFloat sw = 0; CGPathRef p = nxIconPath(kind, c, r, &sw);
+              l.path = p; l.lineWidth = sw; CGPathRelease(p);
+          }
+          '''
+
+          def rep(text, old, new, label):
+              n = text.count(old)
+              if n != 1:
+                  print(f"PATCH ANCHOR PROBLEM ({label}): found {n} times"); sys.exit(2)
+              return text.replace(old, new)
+
+          A = "static UIColor *k_idle, *k_on, *k_line, *k_ringFill, *k_text, *k_textOn;"
+          src = rep(src, A, A + "\n" + HELPERS, "helpers")
+          src = rep(src, "k_idle = [UIColor colorWithWhite:1 alpha:0.14]; k_on = [UIColor colorWithWhite:1 alpha:0.45]; k_line = [UIColor colorWithWhite:1 alpha:0.38];",
+                         "k_idle = nxCol(0, 1); k_on = nxCol(1, 1); k_line = nxCol(2, 1);", "colors1")
+          src = rep(src, "k_ringFill = [UIColor colorWithWhite:1 alpha:0.06]; k_text = [UIColor colorWithWhite:1 alpha:0.6]; k_textOn = [UIColor colorWithWhite:0 alpha:0.7];",
+                         "k_ringFill = nxCol(3, 1); k_text = nxCol(4, 1); k_textOn = nxCol(5, 1);", "colors2")
+          for old, new, lab in [
+              ("_cIdle = [UIColor colorWithWhite:1 alpha:0.14 * op];", "_cIdle = nxCol(0, op);", "op0"),
+              ("_cOn = [UIColor colorWithWhite:1 alpha:0.45 * op];", "_cOn = nxCol(1, op);", "op1"),
+              ("_cLine = [UIColor colorWithWhite:1 alpha:0.38 * op];", "_cLine = nxCol(2, op);", "op2"),
+              ("_cRingFill = [UIColor colorWithWhite:1 alpha:0.06 * op];", "_cRingFill = nxCol(3, op);", "op3"),
+              ("_cText = [UIColor colorWithWhite:1 alpha:0.6 * op];", "_cText = nxCol(4, op);", "op4"),
+              ("_cTextOn = [UIColor colorWithWhite:0 alpha:0.7 * op];", "_cTextOn = nxCol(5, op);", "op5"),
+          ]:
+              src = rep(src, old, new, lab)
+          src = rep(src, "CAShapeLayer *_key[B_N]; CATextLayer *_label[B_N];", "CAShapeLayer *_key[B_N]; CATextLayer *_label[B_N]; CAShapeLayer *_nxIcon[4];", "ivar")
+          src = rep(src, "_controls.allowsGroupOpacity = NO;",
+              "for (int i = 0; i < 4; i++) {   // the Naruto icons of A / B / X / Y, one layer each on top of its key\n"
+              "            CAShapeLayer *ic = [CAShapeLayer layer]; ic.fillRule = kCAFillRuleEvenOdd; ic.lineCap = kCALineCapRound; ic.lineJoin = kCALineJoinRound;\n"
+              "            if (i == 2) { ic.fillColor = nil; ic.strokeColor = k_text.CGColor; } else { ic.fillColor = k_text.CGColor; ic.strokeColor = nil; }\n"
+              "            _nxIcon[i] = ic; [_key[B_A + i] addSublayer:ic];\n"
+              "        }\n"
+              "        _controls.allowsGroupOpacity = NO;", "create")
+          src = rep(src, "for (int b = B_A; b <= B_Y; b++) { CGPoint c = [self facePos:b]; setPath(_key[b], circlePath(c, self.faceR)); placeLabel(_label[b], c, 20 * u * [self groupScale:G_FACE]); }",
+              "for (int b = B_A; b <= B_Y; b++) { CGPoint c = [self facePos:b]; CGFloat fr = self.faceR; setPath(_key[b], circlePath(c, fr));\n"
+              "        nxPlaceIcon(_nxIcon[b], b, CGPointMake(c.x - fr * 0.05, c.y - fr * 0.05), fr);   // the icon, with the letter as a small badge in the corner\n"
+              "        placeLabel(_label[b], CGPointMake(c.x + fr * 0.64, c.y + fr * 0.64), 9 * u * [self groupScale:G_FACE]); }", "layout")
+          src = rep(src, "_label[b].foregroundColor = (on ? _cTextOn : _cText).CGColor; }",
+              "_label[b].foregroundColor = (on ? _cTextOn : _cText).CGColor;\n"
+              "        if (b <= B_Y) { CGColorRef ic = (on ? _cTextOn : _cText).CGColor; if (b == B_X) _nxIcon[b].strokeColor = ic; else _nxIcon[b].fillColor = ic; } }", "refresh")
+          path.write_text(src, encoding="utf-8")
+          print("patched", path)
+          NX_UI_PY_EOF
+
           cat <<'EOF' > "$ENVF"
           DM_PROF_TEX_BC_CPU=1
           DM_SHOW_FPS=1
@@ -621,6 +747,27 @@ jobs:
                 COUNT="$(grep -vc '^#' "$PROFILE_DIR/gl_capture.tsv" || true)"
                 echo "using $COUNT captured GLSL sources"
 
+                # Black and orange touch buttons with Naruto icons (kept apart from the GL patch so it can be dropped alone)
+                THEME_ON=0
+                GP="dm/ios/Sources/DmGamepad.m"
+                if [[ "${NARUTO_THEME:-true}" == "true" ]]; then
+                  if [[ -f "$GP" ]]; then
+                    cp "$GP" "$GLPATCH/DmGamepad.m.orig"
+                    if python "$GLPATCH/apply_naruto_ui.py" "$GP" 2>&1 | tee "$D/naruto_ui_patch.txt"; then
+                      THEME_ON=1
+                      git diff -- "$GP" > "$D/naruto_ui.diff" 2>&1 || true
+                      echo "Naruto UI patch: applied" >> "$D/gl_capture_result.txt"
+                    else
+                      cp "$GLPATCH/DmGamepad.m.orig" "$GP"
+                      echo "Naruto UI patch: NOT applied (anchor problem in $GP)" >> "$D/gl_capture_result.txt"
+                    fi
+                  else
+                    echo "Naruto UI patch: $GP not found" >> "$D/gl_capture_result.txt"
+                  fi
+                else
+                  echo "Naruto UI patch: switched off" >> "$D/gl_capture_result.txt"
+                fi
+
                 echo "=== run 2: build with the captured GL shaders ==="
                 if run_packer "$RUNNER_TEMP/NxNative-gl.ipa"; then
                   cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run2_ok.log"
@@ -628,9 +775,25 @@ jobs:
                   echo "run 2 (captured GL shaders, $COUNT sources): ok - NxNative.ipa is this build" >> "$D/gl_capture_result.txt"
                 else
                   cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run2_failed.log"
-                  rm -f "$PROFILE_DIR/gl_capture.tsv"
-                  cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
-                  echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
+                  RETRY_OK=0
+                  if [[ "$THEME_ON" -eq 1 ]]; then
+                    echo "=== run 3: run 2 failed with the Naruto UI patch; trying again without it ==="
+                    cp "$GLPATCH/DmGamepad.m.orig" "$GP"
+                    echo "Naruto UI patch: reverted (the build failed with it, see packer_run2_failed.log)" >> "$D/gl_capture_result.txt"
+                    if run_packer "$RUNNER_TEMP/NxNative-gl.ipa"; then
+                      cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run3_ok.log"
+                      cp "$RUNNER_TEMP/NxNative-gl.ipa" "$OUTPUT"
+                      echo "run 3 (captured GL shaders, no Naruto UI): ok - NxNative.ipa is this build" >> "$D/gl_capture_result.txt"
+                      RETRY_OK=1
+                    else
+                      cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run3_failed.log"
+                    fi
+                  fi
+                  if [[ "$RETRY_OK" -eq 0 ]]; then
+                    rm -f "$PROFILE_DIR/gl_capture.tsv"
+                    cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
+                    echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
+                  fi
                 fi
               fi
             fi
