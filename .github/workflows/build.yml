@@ -44,6 +44,11 @@ on:
         required: true
         type: boolean
         default: true
+      export_text_fonts:
+        description: "Also publish NxNative-TextFont.zip: the font and text files found in the game (small files only), to work on a translation"
+        required: true
+        type: boolean
+        default: false
       diagnostics_only:
         description: "Only collect tool diagnostics (no game download, no IPA build)"
         required: true
@@ -143,7 +148,8 @@ jobs:
           mkdir -p "$T"
           {
             grep -rIl --exclude-dir=own_repo --exclude-dir=.git \
-              -e 'Drag or pinch a control' -e 'Floating stick' . 2>/dev/null
+              -e 'Drag or pinch a control' -e 'Floating stick' \
+              -e 'Set by an env file' -e 'Update prewarm list' -e 'Game rumble' . 2>/dev/null
             grep -rIl --exclude-dir=own_repo --exclude-dir=.git \
               --include='*.swift' --include='*.m' --include='*.mm' --include='*.h' --include='*.cpp' \
               -e '"ZL"' -e '"ZR"' . 2>/dev/null
@@ -313,6 +319,7 @@ jobs:
           USE_CAP: ${{ inputs.use_captured_gl_shaders }}
           PATCH_GL: ${{ inputs.patch_gl_bc }}
           NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
+          EXPORT_TF: ${{ inputs.export_text_fonts }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
         run: |
@@ -619,6 +626,20 @@ jobs:
           src = rep(src, "_label[b].foregroundColor = (on ? _cTextOn : _cText).CGColor; }",
               "_label[b].foregroundColor = (on ? _cTextOn : _cText).CGColor;\n"
               "        if (b <= B_Y) { CGColorRef ic = (on ? _cTextOn : _cText).CGColor; if (b == B_X) _nxIcon[b].strokeColor = ic; else _nxIcon[b].fillColor = ic; } }", "refresh")
+          # the Edit Touch Controls panel and the control prompt card: orange accents
+          src = rep(src, "c.title = name; c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;",
+              "c.title = name; c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;\n"
+              "        if (main) { c.baseBackgroundColor = nxCol(1, 1); c.baseForegroundColor = nxCol(5, 1); } else { c.baseForegroundColor = nxCol(4, 1); }", "editbtn")
+          src = rep(src, '_stickSeg = [[UISegmentedControl alloc] initWithItems:@[@"Floating stick", @"Fixed stick"]];',
+              '_stickSeg = [[UISegmentedControl alloc] initWithItems:@[@"Floating stick", @"Fixed stick"]];\n'
+              '    _stickSeg.selectedSegmentTintColor = nxCol(1, 1);\n'
+              '    [_stickSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: nxCol(4, 1)} forState:UIControlStateNormal];\n'
+              '    [_stickSeg setTitleTextAttributes:@{NSForegroundColorAttributeName: nxCol(5, 1)} forState:UIControlStateSelected];', "seg")
+          src = rep(src, "title.adjustsFontSizeToFitWidth = YES; title.minimumScaleFactor = 0.7;",
+              "title.adjustsFontSizeToFitWidth = YES; title.minimumScaleFactor = 0.7; title.textColor = nxCol(4, 1);", "title")
+          src = rep(src, "cfg.title = @(title); cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule; cfg.buttonSize = UIButtonConfigurationSizeLarge;",
+              "cfg.title = @(title); cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule; cfg.buttonSize = UIButtonConfigurationSizeLarge;\n"
+              "    if (primary) { cfg.baseBackgroundColor = nxCol(1, 1); cfg.baseForegroundColor = nxCol(5, 1); } else { cfg.baseForegroundColor = nxCol(4, 1); }", "cpbtn")
           path.write_text(src, encoding="utf-8")
           print("patched", path)
           NX_UI_PY_EOF
@@ -696,6 +717,24 @@ jobs:
           ls -lh "$OUTPUT"
           cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
           echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
+
+          # File lists of the extracted game (names and sizes only, no game data): to see where the fonts and the texts are
+          EXT="$GAME_DIR/${DM_GAME}_build/extract"
+          if [[ -d "$EXT" ]]; then
+            (cd "$EXT" && find . -maxdepth 5 -type d | head -n 800 > "$D/game_dirs.txt") || true
+            (cd "$EXT" && find . -type f \( -iname '*font*' -o -iname '*.ttf' -o -iname '*.otf' -o -iname '*.bfttf' -o -iname '*msg*' -o -iname '*text*' -o -iname '*lang*' -o -iname '*.xfbin' \) -exec ls -l {} + 2>/dev/null | head -n 4000 > "$D/game_text_font_files.txt") || true
+            if [[ "${EXPORT_TF:-false}" == "true" ]]; then
+              (cd "$EXT" && find . -type f \( -iname '*font*' -o -iname '*.ttf' -o -iname '*.otf' -o -iname '*.bfttf' -o -iname '*msg*' -o -iname '*message*' -o -iname '*text*' -o -iname '*lang*' -o -iname '*string*' \) -size -30M 2>/dev/null | head -n 3000 > "$RUNNER_TEMP/tf_list.txt"
+               if [[ -s "$RUNNER_TEMP/tf_list.txt" ]]; then zip -q "$RUNNER_TEMP/NxNative-TextFont.zip" -@ < "$RUNNER_TEMP/tf_list.txt"; fi) || true
+              if [[ -f "$RUNNER_TEMP/NxNative-TextFont.zip" ]]; then
+                TFSIZE="$(wc -c < "$RUNNER_TEMP/NxNative-TextFont.zip" | tr -d ' ')"
+                echo "NxNative-TextFont.zip: $TFSIZE bytes"
+                if [[ "$TFSIZE" -gt 1900000000 ]]; then rm -f "$RUNNER_TEMP/NxNative-TextFont.zip"; echo "text/font zip is over 1.9 GB, dropped" >> "$D/gl_capture_result.txt"; fi
+              else
+                echo "no text or font files matched in the extracted game" >> "$D/gl_capture_result.txt"
+              fi
+            fi
+          fi
 
           # Collect the GLSL files captured on the iPhone (zip in the repo root,
           # or loose files in gl_capture_input).
@@ -838,6 +877,10 @@ jobs:
           fi
           if [[ -s "$RUNNER_TEMP/NxNative-plain.ipa" ]] && ! cmp -s "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/NxNative-plain.ipa"; then
             cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUT/NxNative-plain.ipa"
+          fi
+
+          if [[ -s "$RUNNER_TEMP/NxNative-TextFont.zip" ]]; then
+            cp "$RUNNER_TEMP/NxNative-TextFont.zip" "$OUT/NxNative-TextFont.zip"
           fi
 
           # RomFS.img (separate RomFS build). GitHub allows at most 2 GiB per release file,
