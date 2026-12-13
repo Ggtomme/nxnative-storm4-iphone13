@@ -857,6 +857,11 @@ jobs:
             -type f -exec ls -l {} + 2>/dev/null | head -n 400 > "$D/shader_files.txt"
           find "$RUNNER_TEMP/GameFiles" -maxdepth 3 -name 'game.tsv' \
             -exec cp {} "$D/game_profile.tsv" \; 2>/dev/null
+          # The list of every file inside the game's RomFS (names and sizes only): where the fonts and the texts are
+          for m in "$RUNNER_TEMP"/GameFiles/*_survey/extract/romfs_manifest.tsv; do
+            cp "$m" "$D/romfs_manifest.tsv" 2>/dev/null
+          done
+          cp "$RUNNER_TEMP"/GameFiles/*_build/extract/*/RomFS.img.formats "$D/" 2>/dev/null
           ls -la "$D"
           exit 0
 
