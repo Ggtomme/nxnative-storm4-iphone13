@@ -45,7 +45,7 @@ on:
         type: boolean
         default: true
       export_text_fonts:
-        description: "Also publish NxNative-TextFont.zip: the font and text files found in the game (small files only), to work on a translation"
+        description: "Read the CPK archives inside RomFS.img: publish NxNative-TextFont.zip (text and font like files) and cpk_listing.tsv (every file in them) in the diagnostics"
         required: true
         type: boolean
         default: false
@@ -649,6 +649,59 @@ jobs:
           print("patched", path)
           NX_UI_PY_EOF
 
+          cat > "$GLPATCH/cpk_export.py" <<'CPK_EXPORT_EOF'
+          import os, re, sys, traceback, zipfile
+
+          repo = os.getcwd()
+          sys.path[:0] = [os.path.join(repo, 'dm/tools'), os.path.join(repo, 'dm/gfx/tools')]
+          img, out, listing, log = sys.argv[1:5]
+          logf = open(log, 'w', encoding='utf-8')
+          def say(*a): print(*a, file=logf); logf.flush()
+
+          try:
+              import romfs
+              import cpk
+          except Exception:
+              say('import failed'); say(traceback.format_exc()); sys.exit(1)
+          say('cpk module:', getattr(cpk, '__file__', '?'), '| public:', [n for n in dir(cpk) if not n.startswith('_')][:40])
+
+          ARCH = ['/data/patch/2/launch.cpk', '/data/launch/dataRegion.cpk', '/data/launch/data1.cpk', '/data/sim/data2.cpk',
+                  '/data/launch/stage1.cpk', '/data/sim/stage2.cpk', '/data/launch/sound.cpk', '/data/launch/adx2.cpk']
+          PAT = re.compile(r'(msg|message|text|lang|font|fnt|string|dialog|subtitle|telop|scenario|caption|mess)', re.I)
+          MAXFILE, MAXTOTAL = 8 * 1024 * 1024, 300 * 1024 * 1024
+          total, taken = 0, 0
+          zf = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED)
+
+          def name_of(e): return str(e[0] if isinstance(e, (tuple, list)) else e)
+
+          with open(listing, 'w', encoding='utf-8') as L:
+              try:   # the small update CPK whole: it may be where a translation can go
+                  raw = romfs.Path(img + ARCH[0]).read_bytes()
+                  zf.writestr('raw' + ARCH[0], raw); total += len(raw); say('raw patch cpk bytes:', len(raw))
+              except Exception:
+                  say('raw patch cpk failed'); say(traceback.format_exc())
+              for a in ARCH:
+                  p = img + a
+                  try:
+                      entries = list(cpk.files(p))
+                  except Exception:
+                      say('listing failed for', a); say(traceback.format_exc()); continue
+                  say(a, 'entries:', len(entries), '| first:', repr(entries[0]) if entries else None)
+                  L.write('## %s\t%d entries\n' % (a, len(entries)))
+                  for e in entries:
+                      L.write(a + '\t' + '\t'.join(str(x) for x in (e if isinstance(e, (tuple, list)) else (e,))) + '\n')
+                  for e in entries:
+                      if not PAT.search(name_of(e)): continue
+                      try:
+                          data = cpk.read(p, e)
+                      except Exception:
+                          say('read failed', a, name_of(e)); continue
+                      if len(data) > MAXFILE or total + len(data) > MAXTOTAL: continue
+                      zf.writestr(a.strip('/').replace('/', '__') + '/' + name_of(e), data); total += len(data); taken += 1
+          say('files taken:', taken, 'bytes:', total)
+          zf.close()
+          CPK_EXPORT_EOF
+
           cat <<'EOF' > "$ENVF"
           DM_PROF_TEX_BC_CPU=1
           DM_SHOW_FPS=1
@@ -729,14 +782,11 @@ jobs:
             (cd "$EXT" && find . -maxdepth 5 -type d | head -n 800 > "$D/game_dirs.txt") || true
             (cd "$EXT" && find . -type f \( -iname '*font*' -o -iname '*.ttf' -o -iname '*.otf' -o -iname '*.bfttf' -o -iname '*msg*' -o -iname '*text*' -o -iname '*lang*' -o -iname '*.xfbin' \) -exec ls -l {} + 2>/dev/null | head -n 4000 > "$D/game_text_font_files.txt") || true
             if [[ "${EXPORT_TF:-false}" == "true" ]]; then
-              (cd "$EXT" && find . -type f \( -iname '*font*' -o -iname '*.ttf' -o -iname '*.otf' -o -iname '*.bfttf' -o -iname '*msg*' -o -iname '*message*' -o -iname '*text*' -o -iname '*lang*' -o -iname '*string*' \) -size -30M 2>/dev/null | head -n 3000 > "$RUNNER_TEMP/tf_list.txt"
-               if [[ -s "$RUNNER_TEMP/tf_list.txt" ]]; then zip -q "$RUNNER_TEMP/NxNative-TextFont.zip" -@ < "$RUNNER_TEMP/tf_list.txt"; fi) || true
-              if [[ -f "$RUNNER_TEMP/NxNative-TextFont.zip" ]]; then
-                TFSIZE="$(wc -c < "$RUNNER_TEMP/NxNative-TextFont.zip" | tr -d ' ')"
-                echo "NxNative-TextFont.zip: $TFSIZE bytes"
-                if [[ "$TFSIZE" -gt 1900000000 ]]; then rm -f "$RUNNER_TEMP/NxNative-TextFont.zip"; echo "text/font zip is over 1.9 GB, dropped" >> "$D/gl_capture_result.txt"; fi
+              IMG="$(find "$EXT" -maxdepth 2 -name RomFS.img | head -n 1)"
+              if [[ -n "$IMG" ]]; then
+                python "$GLPATCH/cpk_export.py" "$IMG" "$RUNNER_TEMP/NxNative-TextFont.zip" "$D/cpk_listing.tsv" "$D/cpk_export.log" || echo "cpk export failed (see diag/cpk_export.log)" >> "$D/gl_capture_result.txt"
               else
-                echo "no text or font files matched in the extracted game" >> "$D/gl_capture_result.txt"
+                echo "RomFS.img not found for the CPK export" >> "$D/gl_capture_result.txt"
               fi
             fi
           fi
