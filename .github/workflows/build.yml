@@ -15,9 +15,14 @@ on:
         description: "Game title ID (16 hex characters)"
         required: false
         type: string
-        default: "01006CF00CF60000"
+        default: "01003F800CF5C000"
+      lock_30fps:
+        description: "Lock the game at 30 fps and hold late frames evenly (steadier than letting the rate float). Untick to leave the frame rate alone"
+        required: true
+        type: boolean
+        default: true
       low_memory_mode:
-        description: "true = lock handheld mode, no upscale and 30 fps into the app. false = bake none of them, so resolution and fps can be changed in the app"
+        description: "true = lock handheld mode and no upscale into the app (lighter, safest for 4 GB of RAM). false = leave them to the app settings"
         required: true
         type: choice
         default: "false"
@@ -175,6 +180,7 @@ jobs:
           GAME_URL: ${{ secrets.Game_URL }}
           UPDATE_URL: ${{ secrets.Update_URL }}
           DLC_URL: ${{ secrets.DLC_URL }}
+          DLC2_URL: ${{ secrets.DLC2_URL }}
           KEYS_URL: ${{ secrets.Keys_URL }}
         shell: bash
         run: |
@@ -237,6 +243,10 @@ jobs:
 
           if [[ -n "${DLC_URL:-}" ]]; then
             download_file "$DLC_URL" "$WORK/dlc.download"
+          fi
+
+          if [[ -n "${DLC2_URL:-}" ]]; then
+            download_file "$DLC2_URL" "$WORK/dlc2.download"
           fi
 
           chmod 600 "$WORK/prod.keys"
@@ -309,6 +319,7 @@ jobs:
           process_download("game")
           process_download("update")
           process_download("dlc")
+          process_download("dlc2")
           PY
 
           df -h "$RUNNER_TEMP" || true
@@ -320,6 +331,7 @@ jobs:
           DM_GAME: ${{ inputs.profile_id }}
           DM_COPY_ROMFS: "NO"
           LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
+          LOCK_30FPS: ${{ inputs.lock_30fps }}
           EXTRA_ENV: ${{ inputs.extra_env }}
           USE_CAP: ${{ inputs.use_captured_gl_shaders }}
           PATCH_GL: ${{ inputs.patch_gl_bc }}
@@ -339,6 +351,220 @@ jobs:
 
           # Files of the GL texture patch (kept in this workflow; applied only before run 2)
           cat > "$GLPATCH/nobc_core.h" <<'NOBC_CORE_EOF'
+          /* BC7 (unsigned RGBA) CPU decoder. Self contained; the partition tables are the standard BC7 ones. */
+          static const uint8_t nobc7_p2[64][16] = {
+              {0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1},
+              {0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,1},
+              {0,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1},
+              {0,0,0,1,0,0,1,1,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,1,0,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,1,0,1,1,1,1,1,1,1},
+              {0,0,0,1,0,0,1,1,0,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,1,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,1,0,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,1,0,1,1,1},
+              {0,0,0,1,0,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1},
+              {0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1},
+              {0,0,0,0,1,0,0,0,1,1,1,0,1,1,1,1},
+              {0,1,1,1,0,0,0,1,0,0,0,0,0,0,0,0},
+              {0,0,0,0,0,0,0,0,1,0,0,0,1,1,1,0},
+              {0,1,1,1,0,0,1,1,0,0,0,1,0,0,0,0},
+              {0,0,1,1,0,0,0,1,0,0,0,0,0,0,0,0},
+              {0,0,0,0,1,0,0,0,1,1,0,0,1,1,1,0},
+              {0,0,0,0,0,0,0,0,1,0,0,0,1,1,0,0},
+              {0,1,1,1,0,0,1,1,0,0,1,1,0,0,0,1},
+              {0,0,1,1,0,0,0,1,0,0,0,1,0,0,0,0},
+              {0,0,0,0,1,0,0,0,1,0,0,0,1,1,0,0},
+              {0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0},
+              {0,0,1,1,0,1,1,0,0,1,1,0,1,1,0,0},
+              {0,0,0,1,0,1,1,1,1,1,1,0,1,0,0,0},
+              {0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0},
+              {0,1,1,1,0,0,0,1,1,0,0,0,1,1,1,0},
+              {0,0,1,1,1,0,0,1,1,0,0,1,1,1,0,0},
+              {0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1},
+              {0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1},
+              {0,1,0,1,1,0,1,0,0,1,0,1,1,0,1,0},
+              {0,0,1,1,0,0,1,1,1,1,0,0,1,1,0,0},
+              {0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0},
+              {0,1,0,1,0,1,0,1,1,0,1,0,1,0,1,0},
+              {0,1,1,0,1,0,0,1,0,1,1,0,1,0,0,1},
+              {0,1,0,1,1,0,1,0,1,0,1,0,0,1,0,1},
+              {0,1,1,1,0,0,1,1,1,1,0,0,1,1,1,0},
+              {0,0,0,1,0,0,1,1,1,1,0,0,1,0,0,0},
+              {0,0,1,1,0,0,1,0,0,1,0,0,1,1,0,0},
+              {0,0,1,1,1,0,1,1,1,1,0,1,1,1,0,0},
+              {0,1,1,0,1,0,0,1,1,0,0,1,0,1,1,0},
+              {0,0,1,1,1,1,0,0,1,1,0,0,0,0,1,1},
+              {0,1,1,0,0,1,1,0,1,0,0,1,1,0,0,1},
+              {0,0,0,0,0,1,1,0,0,1,1,0,0,0,0,0},
+              {0,1,0,0,1,1,1,0,0,1,0,0,0,0,0,0},
+              {0,0,1,0,0,1,1,1,0,0,1,0,0,0,0,0},
+              {0,0,0,0,0,0,1,0,0,1,1,1,0,0,1,0},
+              {0,0,0,0,0,1,0,0,1,1,1,0,0,1,0,0},
+              {0,1,1,0,1,1,0,0,1,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,0,1,1,0,0,1,0,0,1},
+              {0,1,1,0,0,0,1,1,1,0,0,1,1,1,0,0},
+              {0,0,1,1,1,0,0,1,1,1,0,0,0,1,1,0},
+              {0,1,1,0,1,1,0,0,1,1,0,0,1,0,0,1},
+              {0,1,1,0,0,0,1,1,0,0,1,1,1,0,0,1},
+              {0,1,1,1,1,1,1,0,1,0,0,0,0,0,0,1},
+              {0,0,0,1,1,0,0,0,1,1,1,0,0,1,1,1},
+              {0,0,0,0,1,1,1,1,0,0,1,1,0,0,1,1},
+              {0,0,1,1,0,0,1,1,1,1,1,1,0,0,0,0},
+              {0,0,1,0,0,0,1,0,1,1,1,0,1,1,1,0},
+              {0,1,0,0,0,1,0,0,0,1,1,1,0,1,1,1},
+          };
+          static const uint8_t nobc7_p3[64][16] = {
+              {0,0,1,1,0,0,1,1,0,2,2,1,2,2,2,2},
+              {0,0,0,1,0,0,1,1,2,2,1,1,2,2,2,1},
+              {0,0,0,0,2,0,0,1,2,2,1,1,2,2,1,1},
+              {0,2,2,2,0,0,2,2,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,0,1,1,2,2,1,1,2,2},
+              {0,0,1,1,0,0,1,1,0,0,2,2,0,0,2,2},
+              {0,0,2,2,0,0,2,2,1,1,1,1,1,1,1,1},
+              {0,0,1,1,0,0,1,1,2,2,1,1,2,2,1,1},
+              {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2},
+              {0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2},
+              {0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2},
+              {0,0,1,2,0,0,1,2,0,0,1,2,0,0,1,2},
+              {0,1,1,2,0,1,1,2,0,1,1,2,0,1,1,2},
+              {0,1,2,2,0,1,2,2,0,1,2,2,0,1,2,2},
+              {0,0,1,1,0,1,1,2,1,1,2,2,1,2,2,2},
+              {0,0,1,1,2,0,0,1,2,2,0,0,2,2,2,0},
+              {0,0,0,1,0,0,1,1,0,1,1,2,1,1,2,2},
+              {0,1,1,1,0,0,1,1,2,0,0,1,2,2,0,0},
+              {0,0,0,0,1,1,2,2,1,1,2,2,1,1,2,2},
+              {0,0,2,2,0,0,2,2,0,0,2,2,1,1,1,1},
+              {0,1,1,1,0,1,1,1,0,2,2,2,0,2,2,2},
+              {0,0,0,1,0,0,0,1,2,2,2,1,2,2,2,1},
+              {0,0,0,0,0,0,1,1,0,1,2,2,0,1,2,2},
+              {0,0,0,0,1,1,0,0,2,2,1,0,2,2,1,0},
+              {0,1,2,2,0,1,2,2,0,0,1,1,0,0,0,0},
+              {0,0,1,2,0,0,1,2,1,1,2,2,2,2,2,2},
+              {0,1,1,0,1,2,2,1,1,2,2,1,0,1,1,0},
+              {0,0,0,0,0,1,1,0,1,2,2,1,1,2,2,1},
+              {0,0,2,2,1,1,0,2,1,1,0,2,0,0,2,2},
+              {0,1,1,0,0,1,1,0,2,0,0,2,2,2,2,2},
+              {0,0,1,1,0,1,2,2,0,1,2,2,0,0,1,1},
+              {0,0,0,0,2,0,0,0,2,2,1,1,2,2,2,1},
+              {0,0,0,0,0,0,0,2,1,1,2,2,1,2,2,2},
+              {0,2,2,2,0,0,2,2,0,0,1,2,0,0,1,1},
+              {0,0,1,1,0,0,1,2,0,0,2,2,0,2,2,2},
+              {0,1,2,0,0,1,2,0,0,1,2,0,0,1,2,0},
+              {0,0,0,0,1,1,1,1,2,2,2,2,0,0,0,0},
+              {0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0},
+              {0,1,2,0,2,0,1,2,1,2,0,1,0,1,2,0},
+              {0,0,1,1,2,2,0,0,1,1,2,2,0,0,1,1},
+              {0,0,1,1,1,1,2,2,2,2,0,0,0,0,1,1},
+              {0,1,0,1,0,1,0,1,2,2,2,2,2,2,2,2},
+              {0,0,0,0,0,0,0,0,2,1,2,1,2,1,2,1},
+              {0,0,2,2,1,1,2,2,0,0,2,2,1,1,2,2},
+              {0,0,2,2,0,0,1,1,0,0,2,2,0,0,1,1},
+              {0,2,2,0,1,2,2,1,0,2,2,0,1,2,2,1},
+              {0,1,0,1,2,2,2,2,2,2,2,2,0,1,0,1},
+              {0,0,0,0,2,1,2,1,2,1,2,1,2,1,2,1},
+              {0,1,0,1,0,1,0,1,0,1,0,1,2,2,2,2},
+              {0,2,2,2,0,1,1,1,0,2,2,2,0,1,1,1},
+              {0,0,0,2,1,1,1,2,0,0,0,2,1,1,1,2},
+              {0,0,0,0,2,1,1,2,2,1,1,2,2,1,1,2},
+              {0,2,2,2,0,1,1,1,0,1,1,1,0,2,2,2},
+              {0,0,0,2,1,1,1,2,1,1,1,2,0,0,0,2},
+              {0,1,1,0,0,1,1,0,0,1,1,0,2,2,2,2},
+              {0,0,0,0,0,0,0,0,2,1,1,2,2,1,1,2},
+              {0,1,1,0,0,1,1,0,2,2,2,2,2,2,2,2},
+              {0,0,2,2,0,0,1,1,0,0,1,1,0,0,2,2},
+              {0,0,2,2,1,1,2,2,1,1,2,2,0,0,2,2},
+              {0,0,0,0,0,0,0,0,0,0,0,0,2,1,1,2},
+              {0,0,0,2,0,0,0,1,0,0,0,2,0,0,0,1},
+              {0,2,2,2,1,2,2,2,0,2,2,2,1,2,2,2},
+              {0,1,0,1,2,2,2,2,2,2,2,2,2,2,2,2},
+              {0,1,1,1,2,0,1,1,2,2,0,1,2,2,2,0},
+          };
+          static const uint8_t nobc7_a2[64] = {15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,2,8,2,2,8,8,15,2,8,2,2,8,8,2,2,15,15,6,8,2,8,15,15,2,8,2,2,2,15,15,6,6,2,6,8,15,15,2,2,15,15,15,15,15,2,2,15};
+          static const uint8_t nobc7_a3a[64] = {3,3,15,15,8,3,15,15,8,8,6,6,6,5,3,3,3,3,8,15,3,3,6,10,5,8,8,6,8,5,15,15,8,15,3,5,6,10,8,15,15,3,15,5,15,15,15,15,3,15,5,5,5,8,5,10,5,10,8,13,15,12,3,3};
+          static const uint8_t nobc7_a3b[64] = {15,8,8,3,15,15,3,8,15,15,15,15,15,15,15,8,15,8,15,3,15,8,15,8,3,15,6,10,15,15,10,8,15,3,15,10,10,8,9,10,6,15,8,15,3,6,6,8,15,3,15,15,15,15,15,15,15,15,15,15,3,15,15,8};
+          static const uint8_t nobc7_w2[4] = {0, 21, 43, 64};
+          static const uint8_t nobc7_w3[8] = {0, 9, 18, 27, 37, 46, 55, 64};
+          static const uint8_t nobc7_w4[16] = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
+          static inline unsigned nobc7_bits(const uint8_t *b, unsigned pos, unsigned n) {
+              unsigned v = 0;
+              for (unsigned i = 0; i < n; i++) v |= (unsigned)((b[(pos + i) >> 3] >> ((pos + i) & 7)) & 1) << i;
+              return v;
+          }
+          static inline unsigned nobc7_unq(unsigned v, unsigned n) { return n >= 8 ? v : (v << (8 - n)) | (v >> (2 * n - 8)); }
+          /* one 16 byte block -> 16 RGBA texels. An invalid block (mode bits all zero) gives transparent black. */
+          static void nobc7_block(const uint8_t *b, uint8_t out[16][4]) {
+              static const uint8_t SUBS[8] = {3, 2, 3, 2, 1, 1, 1, 2}, PB[8] = {4, 6, 6, 6, 0, 0, 0, 6},
+                  CB[8] = {4, 6, 5, 7, 5, 7, 7, 5}, AB[8] = {0, 0, 0, 0, 6, 8, 7, 5}, IB[8] = {3, 3, 2, 2, 2, 2, 4, 2};
+              int mode = 0;
+              while (mode < 8 && !((b[0] >> mode) & 1)) mode++;
+              if (mode >= 8) { for (int i = 0; i < 16; i++) out[i][0] = out[i][1] = out[i][2] = out[i][3] = 0; return; }
+              unsigned pos = mode + 1;
+              unsigned subs = SUBS[mode], part = nobc7_bits(b, pos, PB[mode]); pos += PB[mode];
+              unsigned rot = 0, isel = 0;
+              if (mode == 4 || mode == 5) { rot = nobc7_bits(b, pos, 2); pos += 2; }
+              if (mode == 4) { isel = nobc7_bits(b, pos, 1); pos += 1; }
+              unsigned ne = subs * 2, cb = CB[mode], ab = AB[mode];
+              unsigned ep[6][4];
+              for (int ch = 0; ch < 3; ch++) for (unsigned e = 0; e < ne; e++) { ep[e][ch] = nobc7_bits(b, pos, cb); pos += cb; }
+              if (ab) for (unsigned e = 0; e < ne; e++) { ep[e][3] = nobc7_bits(b, pos, ab); pos += ab; }
+              unsigned pbit[6] = {0, 0, 0, 0, 0, 0}, pb_bits = 0;
+              if (mode == 0 || mode == 3 || mode == 6 || mode == 7) {   /* one P-bit per endpoint */
+                  for (unsigned e = 0; e < ne; e++) { pbit[e] = nobc7_bits(b, pos, 1); pos += 1; }
+                  pb_bits = 1;
+              } else if (mode == 1) {   /* one P-bit shared by the two endpoints of a subset */
+                  for (unsigned s = 0; s < subs; s++) { pbit[2 * s] = pbit[2 * s + 1] = nobc7_bits(b, pos, 1); pos += 1; }
+                  pb_bits = 1;
+              }
+              uint8_t col[6][4];
+              for (unsigned e = 0; e < ne; e++) {
+                  for (int ch = 0; ch < 3; ch++) {
+                      unsigned v = ep[e][ch], n = cb;
+                      if (pb_bits) { v = (v << 1) | pbit[e]; n++; }
+                      col[e][ch] = (uint8_t)nobc7_unq(v, n);
+                  }
+                  if (ab) {
+                      unsigned v = ep[e][3], n = ab;
+                      if (pb_bits && mode != 1) { v = (v << 1) | pbit[e]; n++; }
+                      col[e][3] = (uint8_t)nobc7_unq(v, n);
+                  } else col[e][3] = 255;
+              }
+              uint8_t sub[16], anchor[3] = {0, 0, 0};
+              for (int i = 0; i < 16; i++) sub[i] = subs == 1 ? 0 : subs == 2 ? nobc7_p2[part][i] : nobc7_p3[part][i];
+              if (subs >= 2) anchor[1] = subs == 2 ? nobc7_a2[part] : nobc7_a3a[part];
+              if (subs == 3) anchor[2] = nobc7_a3b[part];
+              unsigned ib = IB[mode], ib2 = mode == 4 ? 3 : mode == 5 ? 2 : 0;
+              /* mode 4: 2 bit indices first, then 3 bit ones; mode 5: 2 bit colour indices, then 2 bit alpha indices */
+              unsigned idx[16], idx2[16];
+              for (int i = 0; i < 16; i++) {
+                  int is_anchor = (i == anchor[0] && sub[i] == 0) || (subs >= 2 && i == anchor[1] && sub[i] == 1) || (subs == 3 && i == anchor[2] && sub[i] == 2);
+                  unsigned n = ib - (is_anchor ? 1 : 0);
+                  idx[i] = nobc7_bits(b, pos, n); pos += n;
+              }
+              if (ib2) for (int i = 0; i < 16; i++) {
+                  unsigned n = ib2 - (i == 0 ? 1 : 0);
+                  idx2[i] = nobc7_bits(b, pos, n); pos += n;
+              }
+              for (int i = 0; i < 16; i++) {
+                  unsigned s = sub[i];
+                  const uint8_t *c0 = col[2 * s], *c1 = col[2 * s + 1];
+                  unsigned ci = idx[i], ai = idx[i], cbits = ib, abits = ib;
+                  if (mode == 4) {
+                      if (isel) { ci = idx2[i]; cbits = 3; ai = idx[i]; abits = 2; } else { ci = idx[i]; cbits = 2; ai = idx2[i]; abits = 3; }
+                  } else if (mode == 5) { ci = idx[i]; ai = idx2[i]; cbits = abits = 2; }
+                  const uint8_t *wc = cbits == 2 ? nobc7_w2 : cbits == 3 ? nobc7_w3 : nobc7_w4;
+                  const uint8_t *wa = abits == 2 ? nobc7_w2 : abits == 3 ? nobc7_w3 : nobc7_w4;
+                  uint8_t px[4];
+                  for (int ch = 0; ch < 3; ch++) px[ch] = (uint8_t)((c0[ch] * (64 - wc[ci]) + c1[ch] * wc[ci] + 32) >> 6);
+                  px[3] = ab ? (uint8_t)((c0[3] * (64 - wa[ai]) + c1[3] * wa[ai] + 32) >> 6) : 255;
+                  if (rot) { uint8_t t = px[3]; px[3] = px[rot - 1]; px[rot - 1] = t; }
+                  out[i][0] = px[0]; out[i][1] = px[1]; out[i][2] = px[2]; out[i][3] = px[3];
+              }
+          }
           /* CPU decoders for BC1/BC2/BC3/BC4/BC5 (unsigned). Self contained. */
           static inline void nobc_c565(uint16_t c, uint8_t *o) {
               unsigned r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
@@ -385,51 +611,66 @@ jobs:
               }
               for (int i = 0; i < 16; i++) out[i] = pal[(bits >> (3 * i)) & 7];
           }
-          /* kind: 1 = BC1, 2 = BC2, 3 = BC3, 4 = BC4 (R8), 5 = BC5 (RG8).
+          /* kind: 1 = BC1, 2 = BC2, 3 = BC3, 4 = BC4 (R8), 5 = BC5 (RG8), 6 = BC7 (RGBA8).
              Decodes a w x h region of blocks (pitch = bytes per block row) into tightly packed texels.
-             Texel size: 4, 4, 4, 1, 2. Returns 0 on success, -1 if the kind is not handled. */
-          static int nobc_decode_kind(int kind, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst) {
-              int bpp = (kind <= 3) ? 4 : (kind == 4 ? 1 : 2);
-              int bsz = (kind == 1 || kind == 4) ? 8 : 16;
-              uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
-              if (kind < 1 || kind > 5) return -1;
-              for (uint32_t by = 0; by < bh; by++) {
-                  for (uint32_t bx = 0; bx < bw; bx++) {
-                      const uint8_t *b = src + (size_t)by * pitch + (size_t)bx * bsz;
-                      uint8_t px[16][4];
-                      uint8_t ch0[16], ch1[16];
-                      if (kind == 1) nobc_color_block(b, px, 0);
-                      else if (kind == 2) {
-                          nobc_color_block(b + 8, px, 1);
-                          for (int i = 0; i < 16; i++) {
-                              unsigned n = (b[i >> 1] >> ((i & 1) * 4)) & 15;
-                              px[i][3] = (uint8_t)(n * 17);
-                          }
-                      } else if (kind == 3) {
-                          nobc_color_block(b + 8, px, 1);
-                          nobc_chan_block(b, ch0);
-                          for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
-                      } else if (kind == 4) {
-                          nobc_chan_block(b, ch0);
-                      } else {
-                          nobc_chan_block(b, ch0);
-                          nobc_chan_block(b + 8, ch1);
+             Texel size: 4, 4, 4, 1, 2, 4. Returns 0 on success, -1 if the kind is not handled.
+             A big texture is decoded by several threads at once (one block row each): a texture upload must not hold the game for long. */
+          typedef struct { int kind, bpp, bsz; const uint8_t *src; size_t pitch; uint32_t w, h, bw; uint8_t *dst; } nobc_job;
+          static void nobc_row(void *ctx, size_t byi) {
+              const nobc_job *J = (const nobc_job *)ctx;
+              int kind = J->kind, bpp = J->bpp, bsz = J->bsz;
+              uint32_t by = (uint32_t)byi, w = J->w, h = J->h;
+              for (uint32_t bx = 0; bx < J->bw; bx++) {
+                  const uint8_t *b = J->src + (size_t)by * J->pitch + (size_t)bx * bsz;
+                  uint8_t px[16][4];
+                  uint8_t ch0[16], ch1[16];
+                  if (kind == 1) nobc_color_block(b, px, 0);
+                  else if (kind == 2) {
+                      nobc_color_block(b + 8, px, 1);
+                      for (int i = 0; i < 16; i++) {
+                          unsigned n = (b[i >> 1] >> ((i & 1) * 4)) & 15;
+                          px[i][3] = (uint8_t)(n * 17);
                       }
-                      for (int j = 0; j < 4; j++) {
-                          uint32_t y = by * 4 + (uint32_t)j;
-                          if (y >= h) break;
-                          for (int i = 0; i < 4; i++) {
-                              uint32_t x = bx * 4 + (uint32_t)i;
-                              if (x >= w) break;
-                              uint8_t *d = dst + ((size_t)y * w + x) * bpp;
-                              int k = j * 4 + i;
-                              if (kind <= 3) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
-                              else if (kind == 4) d[0] = ch0[k];
-                              else { d[0] = ch0[k]; d[1] = ch1[k]; }
-                          }
+                  } else if (kind == 3) {
+                      nobc_color_block(b + 8, px, 1);
+                      nobc_chan_block(b, ch0);
+                      for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
+                  } else if (kind == 6) {
+                      nobc7_block(b, px);
+                  } else if (kind == 4) {
+                      nobc_chan_block(b, ch0);
+                  } else {
+                      nobc_chan_block(b, ch0);
+                      nobc_chan_block(b + 8, ch1);
+                  }
+                  for (int j = 0; j < 4; j++) {
+                      uint32_t y = by * 4 + (uint32_t)j;
+                      if (y >= h) break;
+                      for (int i = 0; i < 4; i++) {
+                          uint32_t x = bx * 4 + (uint32_t)i;
+                          if (x >= w) break;
+                          uint8_t *d = J->dst + ((size_t)y * w + x) * bpp;
+                          int k = j * 4 + i;
+                          if (kind <= 3 || kind == 6) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
+                          else if (kind == 4) d[0] = ch0[k];
+                          else { d[0] = ch0[k]; d[1] = ch1[k]; }
                       }
                   }
               }
+          }
+          static int nobc_decode_kind(int kind, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst) {
+              if (kind < 1 || kind > 6) return -1;
+              nobc_job J;
+              J.kind = kind; J.bpp = (kind <= 3 || kind == 6) ? 4 : (kind == 4 ? 1 : 2); J.bsz = (kind == 1 || kind == 4) ? 8 : 16;
+              J.src = src; J.pitch = pitch; J.w = w; J.h = h; J.bw = (w + 3) / 4; J.dst = dst;
+              uint32_t bh = (h + 3) / 4;
+          #ifdef __APPLE__
+              if (bh >= 8 && (size_t)w * h >= 65536) {
+                  dispatch_apply_f(bh, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), &J, nobc_row);
+                  return 0;
+              }
+          #endif
+              for (uint32_t by = 0; by < bh; by++) nobc_row(&J, by);
               return 0;
           }
           NOBC_CORE_EOF
@@ -452,7 +693,7 @@ jobs:
               }
               return v;
           }
-          // 1..5: BC1..BC5 (decoded); 9: other BC formats (texture made uncompressed and left empty); 0: not a BC format
+          // 1..5: BC1..BC5, 6: BC7 (decoded); 9: other BC formats (texture made uncompressed and left empty); 0: not a BC format
           static int nobc_kind(MTLPixelFormat pf) {
               switch (pf) {
               case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC1_RGBA_sRGB: return 1;
@@ -462,7 +703,8 @@ jobs:
               case MTLPixelFormatBC5_RGUnorm: return 5;
               case MTLPixelFormatBC4_RSnorm: case MTLPixelFormatBC5_RGSnorm:
               case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat:
-              case MTLPixelFormatBC7_RGBAUnorm: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 9;
+              return 9;
+              case MTLPixelFormatBC7_RGBAUnorm: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 6;
               default: return 0;
               }
           }
@@ -486,8 +728,9 @@ jobs:
           static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
               if (!nobc_tex(t)) { tex_write_raw(t, face, lv, x, y, z, w, h, data, pitch); return; }
               int kind = nobc_kind(g_fmt[t->fmt].pf);
-              if (kind > 5 || !data || !w || !h) return;
-              int bpp = kind <= 3 ? 4 : kind == 4 ? 1 : 2;
+              if (kind == 9) { static int nobc_once; if (!nobc_once++) NSLog(@"[nobc] a BC6H or Snorm texture is left empty (not decoded on this GPU)"); return; }
+              if (kind > 6 || !data || !w || !h) return;
+              int bpp = (kind <= 3 || kind == 6) ? 4 : kind == 4 ? 1 : 2;
               uint8_t *tmp = (uint8_t *)calloc((size_t)w * h, (size_t)bpp);
               if (!tmp) return;
               nobc_decode_kind(kind, (const uint8_t *)data, pitch, w, h, tmp);
@@ -711,7 +954,13 @@ jobs:
             cat <<'EOF' >> "$ENVF"
           DM_OPMODE=0
           DM_PRESENT_UPSCALE=off
+          EOF
+          fi
+
+          if [[ "${LOCK_30FPS:-true}" == "true" ]]; then
+            cat <<'EOF' >> "$ENVF"
           DM_FPS_TARGET=30
+          DM_FPS_HOLD=on
           EOF
           fi
 
@@ -771,10 +1020,20 @@ jobs:
           }
 
           echo "=== run 1: plain build ==="
-          run_packer "$OUTPUT"
-          ls -lh "$OUTPUT"
-          cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
-          echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
+          # Run 1 may stop at the GL shader capture (the packer boots the game on the Mac to capture its GLSL shaders; on the runner the
+          # game can abort): the work folder is kept, so the build goes on below with the captured shaders from the repo, and only a
+          # build without any IPA at the end stops the job.
+          RUN1_OK=0
+          if run_packer "$OUTPUT"; then
+            RUN1_OK=1
+            ls -lh "$OUTPUT"
+            cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
+            echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
+          else
+            cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run1_failed.log"
+            echo "run 1 (plain build): failed (see packer_run1_failed.log); the build goes on with the captured shaders" > "$D/gl_capture_result.txt"
+            rm -f "$OUTPUT"
+          fi
 
           # File lists of the extracted game (names and sizes only, no game data): to see where the fonts and the texts are
           EXT="$GAME_DIR/${DM_GAME}_build/extract"
@@ -885,8 +1144,13 @@ jobs:
                   fi
                   if [[ "$RETRY_OK" -eq 0 ]]; then
                     rm -f "$PROFILE_DIR/gl_capture.tsv"
-                    cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
-                    echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
+                    if [[ "$RUN1_OK" -eq 1 ]]; then
+                      cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
+                      echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
+                    else
+                      rm -f "$OUTPUT"
+                      echo "run 1 and run 2 failed - there is no IPA (see packer_run1_failed.log and packer_run2_failed.log)" >> "$D/gl_capture_result.txt"
+                    fi
                   fi
                 fi
               fi
@@ -896,6 +1160,10 @@ jobs:
           fi
 
           cat "$D/gl_capture_result.txt"
+          if [[ ! -s "$OUTPUT" ]]; then
+            echo "::error::no IPA was built: see packer_run1_failed.log and packer_run2_failed.log in the diagnostics"
+            exit 1
+          fi
           ls -lh "$OUTPUT"
 
       - name: Collect shader diagnostics
@@ -929,8 +1197,9 @@ jobs:
         run: |
           set +e
           shopt -s nullglob
-          OUT="$RUNNER_TEMP/release-files"
-          mkdir -p "$OUT"
+          OUT="$RUNNER_TEMP/release-files"          # the IPA, the diagnostics and the logs: one release
+          OUTR="$RUNNER_TEMP/release-romfs"         # the RomFS image (in parts): a release of its own
+          mkdir -p "$OUT" "$OUTR"
 
           if [[ -s "$RUNNER_TEMP/NxNative.ipa" ]]; then
             cp "$RUNNER_TEMP/NxNative.ipa" "$OUT/NxNative.ipa"
@@ -948,18 +1217,18 @@ jobs:
           #   Mac/Linux: cat RomFS.img.part-* > RomFS.img
           #   Windows:   copy /b RomFS.img.part-aa+RomFS.img.part-ab+... RomFS.img
           mkdir -p "$RUNNER_TEMP/diag"
-          find "$RUNNER_TEMP" -path "$OUT" -prune -o -type f -iname '*romfs*' -exec ls -l {} + > "$RUNNER_TEMP/diag/romfs_search.txt" 2>&1
+          find "$RUNNER_TEMP" \( -path "$OUT" -o -path "$OUTR" \) -prune -o -type f -iname '*romfs*' -exec ls -l {} + > "$RUNNER_TEMP/diag/romfs_search.txt" 2>&1
           if [[ "${PUBLISH_ROMFS:-false}" == "true" ]]; then
-            ROMFS="$(find "$RUNNER_TEMP" -path "$OUT" -prune -o -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) -print 2>/dev/null | head -n 1)"
+            ROMFS="$(find "$RUNNER_TEMP" \( -path "$OUT" -o -path "$OUTR" \) -prune -o -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) -print 2>/dev/null | head -n 1)"
             if [[ -n "$ROMFS" ]]; then
               echo "RomFS found: $ROMFS"
               RSIZE="$(wc -c < "$ROMFS" | tr -d ' ')"
               echo "RomFS size: $RSIZE bytes"
-              shasum -a 256 "$ROMFS" | awk '{print $1 "  RomFS.img"}' > "$OUT/RomFS.sha256.txt"
+              shasum -a 256 "$ROMFS" | awk '{print $1 "  RomFS.img"}' > "$OUTR/RomFS.sha256.txt"
               if [[ "$RSIZE" -gt 2000000000 ]]; then
-                split -b 1900m "$ROMFS" "$OUT/RomFS.img.part-" && rm -f "$ROMFS"
+                split -b 1900m "$ROMFS" "$OUTR/RomFS.img.part-" && rm -f "$ROMFS"
               else
-                mv "$ROMFS" "$OUT/RomFS.img"
+                mv "$ROMFS" "$OUTR/RomFS.img"
               fi
             else
               echo "RomFS.img was not found (see diag/romfs_search.txt)"
@@ -989,6 +1258,15 @@ jobs:
           else
             echo "Nothing to publish."
           fi
+
+          # The RomFS image goes in a second release, after the first one is up (the IPA is there even if this upload is slow or fails)
+          ls -lh "$OUTR"
+          if [[ -n "$(ls -A "$OUTR")" ]]; then
+            gh release create "build-${GITHUB_RUN_NUMBER}-romfs" "$OUTR"/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Build ${GITHUB_RUN_NUMBER} - RomFS" \
+              --notes "RomFS image of the build build-${GITHUB_RUN_NUMBER}, in parts when bigger than 2 GB: join them (cat RomFS.img.part-* > romfs.img)"
+          fi
           exit 0
 
       - name: Clean up downloaded files and keys
@@ -1000,4 +1278,5 @@ jobs:
             "$RUNNER_TEMP/GameFiles" \
             "$RUNNER_TEMP/gl_cap_in" \
             "$RUNNER_TEMP/glpatch" \
-            "$RUNNER_TEMP/release-files"
+            "$RUNNER_TEMP/release-files" \
+            "$RUNNER_TEMP/release-romfs"
