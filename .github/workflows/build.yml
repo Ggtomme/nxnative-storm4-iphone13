@@ -17,7 +17,7 @@ on:
         type: string
         default: "01003F800CF5C000"
       lock_30fps:
-        description: "Lock the game at 30 fps and hold late frames evenly (steadier than letting the rate float). Untick to leave the frame rate alone"
+        description: "Lock the game at 30 fps (DM_FPS_TARGET=30, DM_FPS_HOLD=on) and make the host follow the game's own present interval (DM_PRESENT_INTERVAL=game). Untick to leave the frame rate alone"
         required: true
         type: boolean
         default: true
@@ -143,6 +143,19 @@ jobs:
           cat "$D/tools.txt"
           ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
           cat "$D/own_repo_listing.txt"
+
+      - name: Record where the source handles frame rate (diagnostics only, changes nothing)
+        shell: bash
+        run: |
+          set +e
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          grep -rIn --exclude-dir=own_repo --exclude-dir=.git \
+            -e 'DM_PRESENT_INTERVAL' -e 'DM_FPS_TARGET' -e 'DM_FPS_HOLD' -e 'DM_GAME_FPS_TARGET' \
+            -e 'preferredFramesPerSecond' -e 'preferredFrameRateRange' -e 'CADisplayLink' . \
+            2>/dev/null | cut -c1-300 | head -n 400 > "$D/fps_sources.txt"
+          wc -l "$D/fps_sources.txt"
+          exit 0
 
       - name: Collect touch-control source files (for button theming)
         shell: bash
@@ -958,9 +971,12 @@ jobs:
           fi
 
           if [[ "${LOCK_30FPS:-true}" == "true" ]]; then
+            # Storm 4 is not one of the games whose speed the app controls (DM_FPS_TARGET alone did nothing),
+            # so the host is also told to follow the game's own present interval: a 30 fps game then stays at its pace on a 60 Hz screen.
             cat <<'EOF' >> "$ENVF"
           DM_FPS_TARGET=30
           DM_FPS_HOLD=on
+          DM_PRESENT_INTERVAL=game
           EOF
           fi
 
