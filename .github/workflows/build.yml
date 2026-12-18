@@ -17,7 +17,7 @@ on:
         type: string
         default: "01003F800CF5C000"
       lock_30fps:
-        description: "Lock 30 fps: handheld mode, no upscaling, DM_FPS_TARGET=30 and DM_PRESENT_INTERVAL=2. Untick to leave the mode and the frame rate to the app"
+        description: "Lock 30 fps: handheld mode, no upscaling, DM_FPS_TARGET=30 and DM_FPS_HOLD=on. Untick to leave the mode and the frame rate to the app"
         required: true
         type: boolean
         default: true
@@ -224,6 +224,15 @@ jobs:
           # 6) the env files the packer ships by default
           find dm -maxdepth 4 -type f \( -name 'env*.txt' -o -name '*.env' -o -name 'tested*' \) 2>/dev/null \
             | head -n 20 | while IFS= read -r f; do cp "$f" "$S/ENV__$(echo "$f" | sed 's|^\./||; s|/|__|g')"; done
+
+          # 7) the whole profile folder of this game (game.tsv, README.md, patches.py): what its frame-rate fix does
+          if [[ -d "dm/games/$DM_GAME" ]]; then
+            mkdir -p "$D/game_folder"
+            find "dm/games/$DM_GAME" -type f -size -600k -exec cp {} "$D/game_folder/" \;
+            ls -la "$D/game_folder"
+          else
+            echo "no dm/games/$DM_GAME folder" > "$D/game_folder_missing.txt"
+          fi
 
           ls -la "$S" | head -n 100
           exit 0
@@ -1006,15 +1015,14 @@ jobs:
 
           # 30 fps. The first builds got it from handheld mode + no upscaling + DM_FPS_TARGET=30. DM_FPS_TARGET alone does not slow
           # this game (the app sets a game's speed only where it has a frame-step fix for it); the handheld mode is what made it run at 30.
-          # DM_PRESENT_INTERVAL=2 (one present every 2 refreshes of the 60 Hz screen) and DM_FPS_HOLD=on are added because the app showed
-          # DM_PRESENT_INTERVAL=game, which leaves the pacing to the game. If 2 is not an accepted value, see diag/fps_context.txt.
+          # DM_PRESENT_INTERVAL accepts only `display` or `game` (docs/env_switches.tsv), not a number. The documented 30 fps lock
+          # (DM_FPS_TARGET=30) is listed for games with a frame-step fix; the Storm 4 profile is not listed with one (see diag/game_folder).
           if [[ "${LOCK_30FPS:-true}" == "true" || "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
             cat <<'EOF' >> "$ENVF"
           DM_OPMODE=0
           DM_PRESENT_UPSCALE=off
           DM_FPS_TARGET=30
           DM_FPS_HOLD=on
-          DM_PRESENT_INTERVAL=2
           EOF
           fi
 
