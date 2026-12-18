@@ -91,6 +91,257 @@ jobs:
         with:
           path: own_repo
 
+
+      - name: Add NS4 one-device license gate to the iOS launcher
+        if: ${{ !inputs.diagnostics_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          LAUNCHER="dm/ios/Sources/Launcher.swift"
+          if [[ ! -f "$LAUNCHER" ]]; then
+            echo "::error::Expected iOS launcher source not found: $LAUNCHER"
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/ns4_license_gate.swift" <<'NS4_LICENSE_SWIFT_EOF'
+          // NS4 License gate: fail closed; the API must approve this key/device pair before the game launcher appears.
+          private enum NS4LicenseStore {
+              static let service = Bundle.main.bundleIdentifier ?? "ns4-license"
+
+              static func read(_ account: String) -> String? {
+                  let q: [String: Any] = [
+                      kSecClass as String: kSecClassGenericPassword,
+                      kSecAttrService as String: service,
+                      kSecAttrAccount as String: account,
+                      kSecReturnData as String: true,
+                      kSecMatchLimit as String: kSecMatchLimitOne
+                  ]
+                  var item: CFTypeRef?
+                  guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+                        let data = item as? Data else { return nil }
+                  return String(data: data, encoding: .utf8)
+              }
+
+              static func write(_ value: String, account: String) {
+                  let q: [String: Any] = [
+                      kSecClass as String: kSecClassGenericPassword,
+                      kSecAttrService as String: service,
+                      kSecAttrAccount as String: account
+                  ]
+                  SecItemDelete(q as CFDictionary)
+                  var item = q
+                  item[kSecValueData as String] = Data(value.utf8)
+                  item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                  SecItemAdd(item as CFDictionary, nil)
+              }
+
+              static func remove(_ account: String) {
+                  SecItemDelete([
+                      kSecClass as String: kSecClassGenericPassword,
+                      kSecAttrService as String: service,
+                      kSecAttrAccount as String: account
+                  ] as CFDictionary)
+              }
+
+              static var deviceID: String {
+                  if let saved = read("device_id"), !saved.isEmpty { return saved }
+                  let created = UUID().uuidString
+                  write(created, account: "device_id")
+                  return created
+              }
+          }
+
+          private struct NS4LicenseGateView<Content: View>: View {
+              let content: () -> Content
+              init(@ViewBuilder content: @escaping () -> Content) { self.content = content }
+              @State private var key = ""
+              @State private var verified = false
+              @State private var busy = false
+              @State private var checked = false
+              @State private var message = "กำลังตรวจสอบสิทธิ์การใช้งาน…"
+
+              private let endpoint = URL(string: "https://ns4-license.freerov2277.workers.dev")!
+
+              var body: some View {
+                  Group {
+                      if verified {
+                          content()
+                      } else {
+                          VStack(spacing: 18) {
+                              Spacer()
+                              Image(systemName: "lock.shield.fill")
+                                  .font(.system(size: 54))
+                                  .foregroundStyle(.orange)
+                              Text("NARUTO STORM 4")
+                                  .font(.system(.largeTitle, design: .rounded).bold())
+                              Text("LICENSE ACTIVATION")
+                                  .font(.headline)
+                                  .foregroundStyle(.secondary)
+                              Text("กรอก License Key เพื่อเปิดใช้งานเกมบนอุปกรณ์นี้")
+                                  .multilineTextAlignment(.center)
+                                  .foregroundStyle(.secondary)
+                              TextField("กรอก License Key", text: $key)
+                                  .textInputAutocapitalization(.characters)
+                                  .autocorrectionDisabled()
+                                  .font(.system(.body, design: .monospaced))
+                                  .padding(14)
+                                  .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                  .frame(maxWidth: 420)
+                              Button(action: { Task { await activate() } }) {
+                                  HStack {
+                                      if busy { ProgressView().tint(.white) }
+                                      Text(busy ? "กำลังตรวจสอบ…" : "เปิดใช้งาน")
+                                          .fontWeight(.semibold)
+                                  }
+                                  .frame(maxWidth: 420)
+                                  .padding(.vertical, 14)
+                              }
+                              .buttonStyle(.borderedProminent)
+                              .tint(.orange)
+                              .disabled(busy || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                              Text(message)
+                                  .font(.footnote)
+                                  .foregroundStyle(.secondary)
+                                  .multilineTextAlignment(.center)
+                                  .frame(maxWidth: 440)
+                              if checked {
+                                  Button("ลองตรวจสอบอีกครั้ง") { Task { await restore() } }
+                                      .font(.footnote)
+                              }
+                              Spacer()
+                              Text("One license · One device")
+                                  .font(.caption2)
+                                  .foregroundStyle(.tertiary)
+                          }
+                          .padding(28)
+                          .frame(maxWidth: .infinity, maxHeight: .infinity)
+                          .background(Color(red: 0.055, green: 0.055, blue: 0.07).ignoresSafeArea())
+                          .preferredColorScheme(.dark)
+                      }
+                  }
+                  .task { await restore() }
+              }
+
+              private func request(path: String, license: String) async throws -> Bool {
+                  var req = URLRequest(url: endpoint.appendingPathComponent(path))
+                  req.httpMethod = "POST"
+                  req.timeoutInterval = 20
+                  req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                  req.httpBody = try JSONSerialization.data(withJSONObject: [
+                      "key": license,
+                      "device_id": NS4LicenseStore.deviceID
+                  ])
+                  let (data, response) = try await URLSession.shared.data(for: req)
+                  guard let http = response as? HTTPURLResponse else {
+                      throw URLError(.badServerResponse)
+                  }
+                  guard (200..<300).contains(http.statusCode) else {
+                      if (400..<500).contains(http.statusCode) { return false }
+                      throw URLError(.badServerResponse)
+                  }
+                  guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                      throw URLError(.cannotParseResponse)
+                  }
+                  for field in ["ok", "success", "valid", "activated", "authorized"] {
+                      if let value = obj[field] as? Bool { return value }
+                  }
+                  if let status = obj["status"] as? String {
+                      return ["ok", "active", "valid", "activated"].contains(status.lowercased())
+                  }
+                  return false
+              }
+
+              @MainActor
+              private func restore() async {
+                  guard !busy else { return }
+                  checked = false
+                  guard let saved = NS4LicenseStore.read("license_key"), !saved.isEmpty else {
+                      message = "ยังไม่ได้เปิดใช้งาน กรุณากรอกคีย์"
+                      return
+                  }
+                  checked = true
+                  busy = true
+                  defer { busy = false }
+                  do {
+                      if try await request(path: "verify", license: saved) {
+                          verified = true
+                          message = "ยืนยันสิทธิ์แล้ว"
+                      } else {
+                          NS4LicenseStore.remove("license_key")
+                          checked = false
+                          key = ""
+                          message = "คีย์นี้ไม่ผ่านการตรวจสอบ หรือไม่ได้ผูกกับอุปกรณ์นี้"
+                      }
+                  } catch {
+                      message = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองอีกครั้ง"
+                  }
+              }
+
+              @MainActor
+              private func activate() async {
+                  guard !busy else { return }
+                  let clean = key.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                  guard !clean.isEmpty else { return }
+                  busy = true
+                  message = "กำลังเปิดใช้งานคีย์…"
+                  defer { busy = false }
+                  do {
+                      if try await request(path: "activate", license: clean) {
+                          NS4LicenseStore.write(clean, account: "license_key")
+                          verified = true
+                          message = "เปิดใช้งานสำเร็จ"
+                      } else {
+                          message = "คีย์ไม่ถูกต้อง ถูกใช้กับอุปกรณ์อื่น หรือถูกระงับ"
+                      }
+                  } catch {
+                      message = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองอีกครั้ง"
+                  }
+              }
+          }
+          NS4_LICENSE_SWIFT_EOF
+
+          python - "$LAUNCHER" "$RUNNER_TEMP/ns4_license_gate.swift" <<'PY'
+          from pathlib import Path
+          import sys
+
+          target = Path(sys.argv[1])
+          addition = Path(sys.argv[2]).read_text()
+          source = target.read_text()
+          if "NS4LicenseGateView" in source:
+              print("NS4 license gate already present; no duplicate patch.")
+              raise SystemExit(0)
+
+          import_anchor = "import os\n"
+          if source.count(import_anchor) != 1:
+              raise SystemExit("Could not find the unique import anchor in Launcher.swift")
+          source = source.replace(import_anchor, import_anchor + "import Security\n", 1)
+
+          view_anchor = "private struct LauncherView: View {"
+          if source.count(view_anchor) != 1:
+              raise SystemExit("Could not find the unique LauncherView declaration")
+          source = source.replace(view_anchor, addition + "\n" + view_anchor, 1)
+
+          # Do not allow DM_LAUNCHER=0 to skip the license gate.
+          bypass = '    if ProcessInfo.processInfo.environment["DM_LAUNCHER"] == "0" { fputs("launcher: off (DM_LAUNCHER=0)\\n", stderr); model.apply(persist: false); return false }\n'
+          if source.count(bypass) != 1:
+              raise SystemExit("Could not find the DM_LAUNCHER bypass to secure")
+          source = source.replace(bypass, "", 1)
+
+          old = "    let view = LauncherView(m: model) {\n"
+          new = "    let view = NS4LicenseGateView { LauncherView(m: model) {\n"
+          if source.count(old) != 1:
+              raise SystemExit("Could not find the unique launcher construction point")
+          source = source.replace(old, new, 1)
+
+          close_anchor = "        h.dismiss(animated: false) { done() }\n    }\n    let h = DmHostingController(rootView: view)"
+          close_replacement = "        h.dismiss(animated: false) { done() }\n    } }\n    let h = DmHostingController(rootView: view)"
+          if source.count(close_anchor) != 1:
+              raise SystemExit("Could not find the unique launcher closure end")
+          source = source.replace(close_anchor, close_replacement, 1)
+
+          target.write_text(source)
+          print("NS4 license gate patched into Launcher.swift; DM_LAUNCHER bypass removed.")
+          PY
+
       - name: Select the newest Xcode 27 available
         shell: bash
         run: |
