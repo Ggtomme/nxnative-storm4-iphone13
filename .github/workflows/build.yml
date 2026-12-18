@@ -1024,6 +1024,18 @@ jobs:
           DM_FPS_TARGET=30
           DM_FPS_HOLD=on
           EOF
+            # The game is 30 fps on the Switch. This repository's profile patches it to 60 fps (enable_60_fps in
+            # dm/games/<id>/patches.py, a code patch made when the IPA is built), so DM_FPS_TARGET cannot undo it.
+            # For the 30 fps lock the patch returns at once: the same path the patch takes when its functions are not found
+            # ("keep the original cadence"), which leaves the game's own two-blank wait and 30 fps.
+            PF="dm/games/${DM_GAME}/patches.py"
+            if [[ -f "$PF" ]] && grep -q '^def enable_60_fps(ctx):' "$PF"; then
+              python -c 'import sys,pathlib; p=pathlib.Path(sys.argv[1]); s=p.read_text(); k="def enable_60_fps(ctx):\n"; assert k in s; p.write_text(s.replace(k, k+"    return\n", 1))' "$PF"
+              git diff -- "$PF" > "$D/patches_30fps.diff" 2>&1 || true
+              echo "30 fps lock: the 60 fps code patch of $PF is switched off" >> "$D/gl_capture_result.txt"
+            else
+              echo "30 fps lock: no enable_60_fps in $PF (nothing to switch off)" >> "$D/gl_capture_result.txt"
+            fi
           fi
 
           if [[ -n "${EXTRA_ENV:-}" ]]; then
