@@ -1271,7 +1271,8 @@ jobs:
           if [[ "${LOCK_30FPS:-true}" == "true" || "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
             cat <<'EOF' >> "$ENVF"
           DM_OPMODE=0
-          DM_PRESENT_UPSCALE=off
+          # Leave DM_PRESENT_UPSCALE to the in-app setting (Standard / MetalFX).
+          # A baked value would override and disable the user's choice.
           DM_FPS_TARGET=30
           DM_FPS_HOLD=on
           EOF
