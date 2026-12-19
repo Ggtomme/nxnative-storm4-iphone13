@@ -17,12 +17,12 @@ on:
         type: string
         default: "01003F800CF5C000"
       lock_30fps:
-        description: "Lock 30 fps: handheld mode, no upscaling, DM_FPS_TARGET=30 and DM_FPS_HOLD=on. Untick to leave the mode and the frame rate to the app"
+        description: "Keep the game original cadence and set DM_FPS_TARGET=30 / DM_FPS_HOLD=on. Console mode remains selectable in the launcher."
         required: true
         type: boolean
         default: true
       low_memory_mode:
-        description: "true = the same lock as lock_30fps (handheld mode, no upscale, 30 fps). Either one of the two is enough"
+        description: "Legacy compatibility option: also enables the 30 fps-safe build path. Does not force handheld mode."
         required: true
         type: choice
         default: "false"
@@ -1264,15 +1264,13 @@ jobs:
           DM_SHOW_FPS=1
           EOF
 
-          # 30 fps. The first builds got it from handheld mode + no upscaling + DM_FPS_TARGET=30. DM_FPS_TARGET alone does not slow
-          # this game (the app sets a game's speed only where it has a frame-step fix for it); the handheld mode is what made it run at 30.
-          # DM_PRESENT_INTERVAL accepts only `display` or `game` (docs/env_switches.tsv), not a number. The documented 30 fps lock
-          # (DM_FPS_TARGET=30) is listed for games with a frame-step fix; the Storm 4 profile is not listed with one (see diag/game_folder).
+          # Preserve the game's original cadence and keep Console mode editable in the launcher.
+          # Do NOT bake DM_OPMODE into env.txt: that makes Docked / Handheld read-only.
+          # The 60 fps profile patch is disabled below, preserving the game's original cadence.
           if [[ "${LOCK_30FPS:-true}" == "true" || "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
             cat <<'EOF' >> "$ENVF"
-          DM_OPMODE=0
+          # DM_OPMODE intentionally unset: player can choose Docked / Handheld in the launcher.
           # Leave DM_PRESENT_UPSCALE to the in-app setting (Standard / MetalFX).
-          # A baked value would override and disable the user's choice.
           DM_FPS_TARGET=30
           DM_FPS_HOLD=on
           EOF
@@ -1293,7 +1291,8 @@ jobs:
           if [[ -n "${EXTRA_ENV:-}" ]]; then
             echo "$EXTRA_ENV" | tr ';' '\n' \
               | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
-              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' >> "$ENVF" || true
+              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' \
+              | grep -v '^DM_OPMODE=' >> "$ENVF" || true
           fi
 
           echo "--- env baked into the app ---"
