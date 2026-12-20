@@ -15,7 +15,7 @@ on:
         description: "Game title ID (16 hex characters)"
         required: false
         type: string
-        default: "0100D010190A8000"
+        default: "0100FA10190A0000"
       low_memory_mode:
         description: "true = lock handheld mode, no upscale and 30 fps into the app (safest for 4 GB of RAM). false = bake none of them, so resolution and fps can be changed in the app"
         required: true
