@@ -25,12 +25,22 @@ on:
           - "true"
           - "false"
       use_captured_gl_shaders:
-        description: "Use the GLSL files captured on the iPhone for this game (gl_capture_connections.zip in this repo) for a second build"
+        description: "OpenGL games only (Storm 4). Connections uses NVN, so leave this off: it does nothing for this game"
         required: true
         type: boolean
         default: false
       patch_gl_bc:
-        description: "Patch the GL texture code so GPUs without BC (A15 and older) decode BC1-BC5 and BC7 on the CPU"
+        description: "Patch the GL texture code (A15 and older decode BC1-BC5 and BC7 on the CPU). Connections uses NVN, so this probably has no effect; it is harmless"
+        required: true
+        type: boolean
+        default: true
+      use_glslc_play:
+        description: "NVN shaders the game compiled while it was played on the iPhone (DM_GLSLC_CAPTURE): glslc_play_connections.zip in this repo, passed to the packer with --glslc-play for a second build. No file = nothing happens"
+        required: true
+        type: boolean
+        default: true
+      export_text_fonts:
+        description: "Read RomFS.img and publish NxNative-TextFont.zip (UI .gfx files, fonts, Scaleform shader cache, text-like files from the CPKs) and cpk_listing.tsv (every file in the CPKs) in the diagnostics"
         required: true
         type: boolean
         default: true
@@ -385,6 +395,17 @@ jobs:
           ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
           cat "$D/own_repo_listing.txt"
 
+          # Where the app and the packer read the shader capture settings (the value and the folder the iPhone saves to),
+          # and every DM_ setting the sources know: lines only, no whole files
+          grep -rn -I -i -E 'DM_GLSLC_CAPTURE|glslc-play|glslc_play' dm scripts docs README.md 2>/dev/null | cut -c1-400 | head -n 400 > "$D/glslc_capture_refs.txt" || true
+          grep -rn -I -i -E 'scaleform|GFxShaders' dm scripts docs 2>/dev/null | cut -c1-300 | head -n 300 > "$D/scaleform_refs.txt" || true
+          grep -rn -I -E 'not in the shader map' dm scripts docs 2>/dev/null | cut -c1-300 | head -n 100 > "$D/shader_map_miss_refs.txt" || true
+          grep -rhoI -E 'DM_[A-Z0-9_]+' dm scripts --include='*.m' --include='*.mm' --include='*.swift' --include='*.h' --include='*.c' --include='*.cpp' --include='*.py' 2>/dev/null | sort -u | head -n 2500 > "$D/dm_env_names.txt" || true
+          ls docs docs/agents docs/reference 2>/dev/null > "$D/docs_listing.txt" || true
+          for f in docs/agents/symptoms.md docs/reference/shaders.md; do
+            if [[ -f "$f" ]]; then head -c 300000 "$f" > "$D/$(basename "$f")" || true; fi
+          done
+
       - name: Download game files and keys
         if: ${{ !inputs.diagnostics_only }}
         env:
@@ -597,6 +618,8 @@ jobs:
           USE_CAP: ${{ inputs.use_captured_gl_shaders }}
           PATCH_GL: ${{ inputs.patch_gl_bc }}
           NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
+          USE_GLSLC: ${{ inputs.use_glslc_play }}
+          EXPORT_TF: ${{ inputs.export_text_fonts }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
         run: |
@@ -1139,6 +1162,93 @@ jobs:
           print("patched", path)
           NX_UI_PY_EOF
 
+          cat > "$GLPATCH/export_text_fonts.py" <<'TEXT_EXPORT_EOF'
+          import os, re, sys, time, traceback, zipfile
+
+          repo = os.getcwd()
+          sys.path[:0] = [os.path.join(repo, 'dm/tools'), os.path.join(repo, 'dm/gfx/tools')]
+          img, out, listing, log, manifest = sys.argv[1:6]
+          logf = open(log, 'w', encoding='utf-8')
+          def say(*a): print(*a, file=logf); logf.flush()
+
+          try:
+              import romfs
+              import cpk
+          except Exception:
+              say('import failed'); say(traceback.format_exc()); sys.exit(1)
+          say('romfs:', getattr(romfs, '__file__', '?'), '| cpk:', getattr(cpk, '__file__', '?'), '| public:', [n for n in dir(cpk) if not n.startswith('_')][:40])
+
+          files = []   # (path inside RomFS.img, size) from the survey's manifest
+          try:
+              with open(manifest, encoding='utf-8') as f:
+                  for line in f:
+                      if line.startswith('#') or not line.strip():
+                          continue
+                      c = line.rstrip('\n').split('\t')
+                      files.append((c[0], int(c[1])))
+          except Exception:
+              say('manifest failed'); say(traceback.format_exc())
+          say('files in the manifest:', len(files))
+
+          def name_of(e): return str(e[0] if isinstance(e, (tuple, list)) else e)
+
+          zf = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED)
+          t0 = time.time(); BUDGET = 1500   # seconds
+          loose_total = loose_taken = taken = total = 0
+
+          # 1) loose files that matter for the UI: Scaleform .gfx (texts, fonts), the Scaleform shader cache, /data/system
+          LOOSE = re.compile(r'^/data/(ui/|scaleform_cache/|system/)', re.I)
+          for p, size in files:
+              if not LOOSE.match(p) or size > 16 * 1024 * 1024 or loose_total > 120 * 1024 * 1024:
+                  continue
+              try:
+                  data = romfs.Path(img + p).read_bytes()
+              except Exception:
+                  say('read failed', p); continue
+              zf.writestr('loose' + p, data); loose_total += len(data); loose_taken += 1
+          say('loose files:', loose_taken, 'bytes:', loose_total)
+
+          # 2) the CPK archives: every entry listed; text / font / UI like entries taken; small CPKs whole
+          SKIP = re.compile(r'(sound|movie|adx2)', re.I)
+          cpks = [(p, s) for p, s in files if p.lower().endswith('.cpk') and not SKIP.search(p)]
+          cpks.sort(key=lambda x: (0 if '/patch/' in x[0] else 1, x[0]))
+          PAT = re.compile(r'(msg|message|text|lang|font|fnt|string|dialog|subtitle|telop|scenario|caption|mess|scaleform|\.gfx$|\.cache$)', re.I)
+          MAXFILE, MAXTOTAL = 8 * 1024 * 1024, 200 * 1024 * 1024
+          with open(listing, 'w', encoding='utf-8') as L:
+              for a, size in cpks:
+                  if time.time() - t0 > BUDGET:
+                      say('time budget used up before', a); break
+                  p = img + a
+                  if size <= 25 * 1024 * 1024:
+                      try:
+                          raw = romfs.Path(p).read_bytes()
+                          zf.writestr('raw' + a, raw); total += len(raw); say('raw cpk', a, len(raw))
+                      except Exception:
+                          say('raw cpk failed', a); say(traceback.format_exc())
+                  try:
+                      entries = list(cpk.files(p))
+                  except Exception:
+                      say('listing failed for', a); say(traceback.format_exc()); continue
+                  say(a, 'entries:', len(entries), '| first:', repr(entries[0]) if entries else None)
+                  L.write('## %s\t%d entries\n' % (a, len(entries)))
+                  for e in entries:
+                      L.write(a + '\t' + '\t'.join(str(x) for x in (e if isinstance(e, (tuple, list)) else (e,))) + '\n')
+                  for e in entries:
+                      if not PAT.search(name_of(e)):
+                          continue
+                      if total > MAXTOTAL or time.time() - t0 > BUDGET:
+                          break
+                      try:
+                          data = cpk.read(p, e)
+                      except Exception:
+                          say('read failed', a, name_of(e)); continue
+                      if len(data) > MAXFILE:
+                          continue
+                      zf.writestr(a.strip('/').replace('/', '__') + '/' + name_of(e), data); total += len(data); taken += 1
+          say('cpk files taken:', taken, 'bytes:', total, 'seconds:', int(time.time() - t0))
+          zf.close()
+          TEXT_EXPORT_EOF
+
           cat <<'EOF' > "$ENVF"
           DM_PROF_TEX_BC_CPU=1
           DM_SHOW_FPS=1
@@ -1171,6 +1281,7 @@ jobs:
           if python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--romfs"; then
             ROMFS_ARGS=(--romfs separate)
           fi
+          GLSLC_ARGS=()   # filled in before run 2 (--glslc-play)
 
           # One packer run. Without --allow-other-metal first; retry with it only
           # when the Metal compiler check is what stopped the run.
@@ -1182,6 +1293,7 @@ jobs:
               -k "$KEYS" \
               -o "$out" \
               "${ROMFS_ARGS[@]}" \
+              ${GLSLC_ARGS[@]+"${GLSLC_ARGS[@]}"} \
               --env-file "$ENVF" 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
             rc=${PIPESTATUS[0]}
             if [[ "$rc" -ne 0 ]] && grep -q "Metal compiler is not the one the shaders were tested with" "$RUNNER_TEMP/packer_try.log"; then
@@ -1191,6 +1303,7 @@ jobs:
                 -k "$KEYS" \
                 -o "$out" \
                 "${ROMFS_ARGS[@]}" \
+                ${GLSLC_ARGS[@]+"${GLSLC_ARGS[@]}"} \
                 --env-file "$ENVF" \
                 --allow-other-metal 2>&1 | tee "$RUNNER_TEMP/packer_try.log"
               rc=${PIPESTATUS[0]}
@@ -1200,8 +1313,14 @@ jobs:
           }
 
           echo "=== run 1: plain build ==="
-          run_packer "$OUTPUT"
+          if ! run_packer "$OUTPUT"; then
+            cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run1_failed.log"
+            echo "run 1 (plain build): failed (see packer_run1_failed.log)" > "$D/gl_capture_result.txt"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run1_ok.log"
           ls -lh "$OUTPUT"
+          unzip -l "$OUTPUT" > "$D/ipa_listing_run1.txt" 2>&1 || true
           cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
           echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
           df -h "$RUNNER_TEMP" > "$D/disk_after_run1.txt" 2>&1 || true
@@ -1211,6 +1330,18 @@ jobs:
           if [[ -d "$EXT" ]]; then
             (cd "$EXT" && find . -maxdepth 5 -type d | head -n 800 > "$D/game_dirs.txt") || true
             (cd "$EXT" && find . -type f \( -iname '*font*' -o -iname '*.ttf' -o -iname '*.otf' -o -iname '*.bfttf' -o -iname '*msg*' -o -iname '*text*' -o -iname '*lang*' -o -iname '*.xfbin' \) -exec ls -l {} + 2>/dev/null | head -n 4000 > "$D/game_text_font_files.txt") || true
+          fi
+
+          # The UI files, fonts, Scaleform shader cache and text-like files out of RomFS.img (and the list of every file in its CPKs)
+          if [[ "${EXPORT_TF:-true}" == "true" ]]; then
+            IMG="$(find "$EXT" -maxdepth 2 -name RomFS.img 2>/dev/null | head -n 1)"
+            MAN="$(ls "$GAME_DIR"/*_survey/extract/romfs_manifest.tsv 2>/dev/null | head -n 1)"
+            if [[ -n "$IMG" && -n "$MAN" ]]; then
+              python "$GLPATCH/export_text_fonts.py" "$IMG" "$RUNNER_TEMP/NxNative-TextFont.zip" "$D/cpk_listing.tsv" "$D/export_text_fonts.log" "$MAN" \
+                || echo "text/font export failed (see diag/export_text_fonts.log)" >> "$D/gl_capture_result.txt"
+            else
+              echo "RomFS.img or romfs_manifest.tsv not found for the text/font export" >> "$D/gl_capture_result.txt"
+            fi
           fi
 
           # Collect the GLSL files captured on the iPhone (zip in the repo root,
@@ -1230,7 +1361,41 @@ jobs:
           fi
           echo "captured GLSL files found: $CAP_COUNT"
 
-          if [[ "$CAP_COUNT" -gt 0 || "${PATCH_GL:-true}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
+          # Shaders the game compiled while it was played on the iPhone (DM_GLSLC_CAPTURE): glslc_play_connections.zip in the repo root,
+          # or loose files in glslc_play_input_connections. They go to the packer with --glslc-play for run 2.
+          GLSLC_COUNT=0
+          GLSLC_USED=0
+          GLSLC_DIR="$RUNNER_TEMP/glslc_play"
+          rm -rf "$GLSLC_DIR"
+          mkdir -p "$GLSLC_DIR"
+          if [[ "${USE_GLSLC:-true}" == "true" ]]; then
+            if [[ -f "$WORKSPACE/own_repo/glslc_play_connections.zip" ]]; then
+              unzip -o -q "$WORKSPACE/own_repo/glslc_play_connections.zip" -d "$GLSLC_DIR" || true
+            fi
+            if [[ -d "$WORKSPACE/own_repo/glslc_play_input_connections" ]]; then
+              cp -R "$WORKSPACE/own_repo/glslc_play_input_connections/." "$GLSLC_DIR/" 2>/dev/null || true
+            fi
+            rm -rf "$GLSLC_DIR/__MACOSX"
+            find "$GLSLC_DIR" -name '._*' -delete 2>/dev/null || true
+            GLSLC_COUNT="$(find "$GLSLC_DIR" -type f ! -name '.DS_Store' | wc -l | tr -d ' ')"
+            # a zip with one wrapper folder: use that folder
+            if [[ "$(find "$GLSLC_DIR" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" -eq 1 ]]; then
+              ONE="$(find "$GLSLC_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+              if [[ -n "$ONE" ]]; then GLSLC_DIR="$ONE"; fi
+            fi
+            if [[ "$GLSLC_COUNT" -gt 0 ]]; then
+              if python "$BUILD_SCRIPT" --help 2>&1 | grep -q -- "--glslc-play"; then
+                GLSLC_ARGS=(--glslc-play "$GLSLC_DIR")
+                GLSLC_USED=1
+              else
+                echo "::warning::This packer has no --glslc-play; the saved shaders are not used."
+              fi
+            fi
+            (cd "$GLSLC_DIR" && find . -type f | head -n 300 > "$D/glslc_play_files.txt") || true
+          fi
+          echo "glslc-play files found: $GLSLC_COUNT (passed to the packer: $GLSLC_USED)"
+
+          if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
             PROFILE_DIR="$GAME_DIR/${DM_GAME}_build/profile/${DM_GAME}"
             VER_DIR="$(find "$GAME_DIR/${DM_GAME}_build/extract" -maxdepth 1 -type d -name 'v*' | head -n 1)"
             echo "profile folder: $PROFILE_DIR"
@@ -1265,6 +1430,7 @@ jobs:
                   COUNT="$(grep -vc '^#' "$PROFILE_DIR/gl_capture.tsv" || true)"
                 fi
                 echo "using $COUNT captured GLSL sources"
+                echo "glslc-play: $GLSLC_COUNT files found, passed to the packer in run 2: $GLSLC_USED" >> "$D/gl_capture_result.txt"
 
                 # Black and orange touch buttons with Naruto icons (kept apart from the GL patch so it can be dropped alone)
                 THEME_ON=0
@@ -1322,6 +1488,7 @@ jobs:
 
           cat "$D/gl_capture_result.txt"
           ls -lh "$OUTPUT"
+          unzip -l "$OUTPUT" > "$D/ipa_listing_final.txt" 2>&1 || true
 
       - name: Prepare RomFS as one file (no parts, no zip)
         if: ${{ !inputs.diagnostics_only && !inputs.ipa_only }}
@@ -1438,6 +1605,15 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      - name: Upload text and font export (single zip)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/NxNative-TextFont.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Clean up downloaded files and keys
         if: always()
         shell: bash
@@ -1447,5 +1623,6 @@ jobs:
             "$RUNNER_TEMP/GameFiles" \
             "$RUNNER_TEMP/gl_cap_in" \
             "$RUNNER_TEMP/glpatch" \
+            "$RUNNER_TEMP/glslc_play" \
             "$RUNNER_TEMP/out" \
             "$RUNNER_TEMP/zips"
