@@ -1,4 +1,4 @@
-name: NxNative - Naruto Storm 4 (iPhone 13)
+name: NxNative - Naruto x Boruto Connections (iPhone 13)
 
 on:
   workflow_dispatch:
@@ -15,32 +15,27 @@ on:
         description: "Game title ID (16 hex characters)"
         required: false
         type: string
-        default: "01003F800CF5C000"
-      lock_30fps:
-        description: "Keep the game original cadence and set DM_FPS_TARGET=30 / DM_FPS_HOLD=on. Console mode remains selectable in the launcher."
-        required: true
-        type: boolean
-        default: true
+        default: "0100D010190A8000"
       low_memory_mode:
-        description: "Legacy compatibility option: also enables the 30 fps-safe build path. Does not force handheld mode."
+        description: "true = lock handheld mode, no upscale and 30 fps into the app (safest for 4 GB of RAM). false = bake none of them, so resolution and fps can be changed in the app"
         required: true
         type: choice
-        default: "false"
+        default: "true"
         options:
           - "true"
           - "false"
       use_captured_gl_shaders:
-        description: "Use the GLSL files captured on the iPhone (gl_capture.zip in this repo) for a second build"
+        description: "Use the GLSL files captured on the iPhone for this game (gl_capture_connections.zip in this repo) for a second build"
         required: true
         type: boolean
-        default: true
+        default: false
       patch_gl_bc:
-        description: "Patch the GL texture code so GPUs without BC (A15 and older) decode BC1-BC5 on the CPU"
+        description: "Patch the GL texture code so GPUs without BC (A15 and older) decode BC1-BC5 and BC7 on the CPU"
         required: true
         type: boolean
         default: true
-      publish_romfs:
-        description: "Also publish RomFS.img in the release (split into 1.9 GB parts because GitHub allows 2 GB per file)"
+      ipa_only:
+        description: "Upload only the IPA (skip the RomFS file, which is about 15 GB)"
         required: true
         type: boolean
         default: false
@@ -49,11 +44,6 @@ on:
         required: true
         type: boolean
         default: true
-      export_text_fonts:
-        description: "Read the CPK archives inside RomFS.img: publish NxNative-TextFont.zip (text and font like files) and cpk_listing.tsv (every file in them) in the diagnostics"
-        required: true
-        type: boolean
-        default: false
       diagnostics_only:
         description: "Only collect tool diagnostics (no game download, no IPA build)"
         required: true
@@ -66,7 +56,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -91,6 +81,42 @@ jobs:
         with:
           path: own_repo
 
+      - name: Select the newest Xcode 27 available
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          BEST="$(ls -d /Applications/Xcode*27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$BEST" ]]; then
+            echo "Selecting $BEST"
+            sudo xcode-select -s "$BEST/Contents/Developer"
+            echo "DEVELOPER_DIR=$BEST/Contents/Developer" >> "$GITHUB_ENV"
+          else
+            echo "No Xcode 27 found beside the default; keeping the default."
+          fi
+          xcodebuild -version
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install xcodegen zstd spirv-cross glslang unar
+          brew install sevenzip || true
+          xcodebuild -downloadComponent MetalToolchain || true
+          xcrun metal --version || true
+          python -m pip install --upgrade pip
+          python -m pip install \
+            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
 
       - name: Add NS4 one-device license gate to the iOS launcher
         if: ${{ !inputs.diagnostics_only }}
@@ -342,42 +368,6 @@ jobs:
           print("NS4 license gate patched into Launcher.swift; DM_LAUNCHER bypass removed.")
           PY
 
-      - name: Select the newest Xcode 27 available
-        shell: bash
-        run: |
-          set -euo pipefail
-          ls -d /Applications/Xcode*.app || true
-          BEST="$(ls -d /Applications/Xcode*27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [[ -n "$BEST" ]]; then
-            echo "Selecting $BEST"
-            sudo xcode-select -s "$BEST/Contents/Developer"
-            echo "DEVELOPER_DIR=$BEST/Contents/Developer" >> "$GITHUB_ENV"
-          else
-            echo "No Xcode 27 found beside the default; keeping the default."
-          fi
-          xcodebuild -version
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Set up .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
-
-      - name: Install dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install xcodegen zstd spirv-cross glslang unar
-          xcodebuild -downloadComponent MetalToolchain || true
-          xcrun metal --version || true
-          python -m pip install --upgrade pip
-          python -m pip install \
-            lz4 "capstone>=5,<6" fonttools zbic nsz backports.zstd gdown
-
       - name: Record build script options and tool versions
         shell: bash
         run: |
@@ -395,113 +385,24 @@ jobs:
           ls -la own_repo > "$D/own_repo_listing.txt" 2>&1 || true
           cat "$D/own_repo_listing.txt"
 
-      - name: Collect touch-control source files (for button theming)
-        shell: bash
-        run: |
-          set +e
-          D="$RUNNER_TEMP/diag"
-          T="$D/touch_src"
-          mkdir -p "$T"
-          {
-            grep -rIl --exclude-dir=own_repo --exclude-dir=.git \
-              -e 'Drag or pinch a control' -e 'Floating stick' \
-              -e 'Set by an env file' -e 'Update prewarm list' -e 'Game rumble' . 2>/dev/null
-            grep -rIl --exclude-dir=own_repo --exclude-dir=.git \
-              --include='*.swift' --include='*.m' --include='*.mm' --include='*.h' --include='*.cpp' \
-              -e '"ZL"' -e '"ZR"' . 2>/dev/null
-          } | sort -u | head -n 25 > "$D/touch_files.txt"
-          # the RomFS image reader and any archive (CPK) reader of the packer, to see how the game's files can be read out of RomFS.img
-          ls dm/tools 2>/dev/null | head -n 300 > "$D/tools_list.txt"
-          # where the host reads the frame rate settings and how it paces the presents (for the 30 fps lock): lines only, no whole files
-          grep -rn -E 'DM_FPS_TARGET|"DM_FPS"|DM_FPS_HOLD|DM_OPMODE|DM_PRESENT_INTERVAL|DM_PRESENT_UPSCALE|SwapInterval|swap_interval|present_interval|fps_target|fps_cap|FRAME_STEP|frame_step' dm \
-            --include='*.m' --include='*.mm' --include='*.h' --include='*.c' --include='*.cpp' --include='*.py' --include='*.tsv' --include='*.swift' --include='*.json' 2>/dev/null \
-            | cut -c1-320 | head -n 500 > "$D/fps_refs.txt"
-          wc -l "$D/fps_refs.txt"
-          [[ -f dm/tools/romfs.py ]] && echo "./dm/tools/romfs.py" >> "$D/touch_files.txt"
-          grep -rIl --exclude-dir=own_repo --exclude-dir=.git --include='*.py' -i -e 'cpk' dm 2>/dev/null | head -n 8 | sed 's|^|./|' >> "$D/touch_files.txt"
-          sort -u "$D/touch_files.txt" -o "$D/touch_files.txt"
-          cat "$D/touch_files.txt"
-          while IFS= read -r f; do
-            [[ -z "$f" ]] && continue
-            if [[ "$(wc -c < "$f")" -lt 600000 ]]; then
-              cp "$f" "$T/$(echo "$f" | sed 's|^\./||; s|/|__|g')"
-            fi
-          done < "$D/touch_files.txt"
-          ls -la "$T"
-          exit 0
-
-      - name: Collect FPS and present-interval source files
-        env:
-          DM_GAME: ${{ inputs.profile_id }}
-        shell: bash
-        run: |
-          set +e
-          D="$RUNNER_TEMP/diag"
-          S="$D/fps_src"
-          mkdir -p "$S"
-          KEYS='DM_FPS_TARGET|DM_FPS_HOLD|DM_OPMODE|DM_PRESENT_INTERVAL|DM_PRESENT_UPSCALE|DM_SHOW_FPS|SwapInterval|swap_interval|present_interval|fps_target|fps_cap|frame_step|FRAME_STEP|preferredFramesPerSecond|CADisplayLink|maximumDrawableCount|displaySyncEnabled'
-
-          # 1) every source file that mentions a frame-rate setting
-          grep -rIl -E "$KEYS" . --exclude-dir=own_repo --exclude-dir=.git \
-            2>/dev/null | head -n 60 > "$D/fps_files.txt"
-
-          # 2) the file that holds the env descriptions shown in Advanced settings
-          grep -rIl --exclude-dir=own_repo --exclude-dir=.git \
-            -e 'Frame-rate counter' -e 'DM_PRESENT_INTERVAL' . 2>/dev/null | head -n 10 >> "$D/fps_files.txt"
-
-          # 3) game profiles (the frame-step fix lives here) and any file naming this title ID
-          find dm -type f \( -name 'game.tsv' -o -name '*.tsv' -o -name '*.json' \) -size -400k 2>/dev/null \
-            | xargs grep -l -i -E "frame_step|framestep|fps|$DM_GAME" 2>/dev/null | head -n 30 >> "$D/fps_files.txt"
-
-          sort -u "$D/fps_files.txt" -o "$D/fps_files.txt"
-          cat "$D/fps_files.txt"
-
-          while IFS= read -r f; do
-            [[ -z "$f" || ! -f "$f" ]] && continue
-            if [[ "$(wc -c < "$f")" -lt 800000 ]]; then
-              cp "$f" "$S/$(echo "$f" | sed 's|^\./||; s|/|__|g')"
-            fi
-          done < "$D/fps_files.txt"
-
-          # 4) context: 6 lines before and 12 after every hit (so the accepted values are visible)
-          grep -rn -I -B6 -A12 -E 'DM_PRESENT_INTERVAL|DM_OPMODE|DM_FPS_HOLD|DM_FPS_TARGET|DM_PRESENT_UPSCALE' dm \
-            --exclude-dir=.git 2>/dev/null | cut -c1-300 | head -n 2500 > "$D/fps_context.txt"
-          wc -l "$D/fps_context.txt"
-
-          # 5) frame-step fix entries and every title ID that has a profile
-          grep -rn -I -i -E 'frame_step|framestep|FRAME_STEP' dm 2>/dev/null | cut -c1-300 | head -n 300 > "$D/frame_step_refs.txt"
-          find dm -type d -regex '.*/0100[0-9A-Fa-f]\{12\}' 2>/dev/null | head -n 100 > "$D/profile_ids.txt"
-
-          # 6) the env files the packer ships by default
-          find dm -maxdepth 4 -type f \( -name 'env*.txt' -o -name '*.env' -o -name 'tested*' \) 2>/dev/null \
-            | head -n 20 | while IFS= read -r f; do cp "$f" "$S/ENV__$(echo "$f" | sed 's|^\./||; s|/|__|g')"; done
-
-          # 7) the whole profile folder of this game (game.tsv, README.md, patches.py): what its frame-rate fix does
-          if [[ -d "dm/games/$DM_GAME" ]]; then
-            mkdir -p "$D/game_folder"
-            find "dm/games/$DM_GAME" -type f -size -600k -exec cp {} "$D/game_folder/" \;
-            ls -la "$D/game_folder"
-          else
-            echo "no dm/games/$DM_GAME folder" > "$D/game_folder_missing.txt"
-          fi
-
-          ls -la "$S" | head -n 100
-          exit 0
-
       - name: Download game files and keys
         if: ${{ !inputs.diagnostics_only }}
         env:
-          GAME_URL: ${{ secrets.Game_URL }}
-          UPDATE_URL: ${{ secrets.Update_URL }}
+          GAME_URL: ${{ secrets.GAME_URL }}
+          GAME_URL2: ${{ secrets.GAME_URL2 }}
+          GAME_URL3: ${{ secrets.GAME_URL3 }}
+          UPDATE_URL: ${{ secrets.UPDATE_URL }}
           DLC_URL: ${{ secrets.DLC_URL }}
-          DLC2_URL: ${{ secrets.DLC2_URL }}
-          KEYS_URL: ${{ secrets.Keys_URL }}
+          KEYS_URL: ${{ secrets.KEYS_URL }}
         shell: bash
         run: |
           set -euo pipefail
           WORK="$RUNNER_TEMP/nxnative"
           mkdir -p "$WORK"
 
+          # download_file URL OUTPUT
+          #   OUTPUT ending in "/" = save into that folder under the name Google Drive gives the file
+          #   (needed for the RAR parts: unar finds the next part by its name)
           download_file() {
             local url="$1"
             local output="$2"
@@ -539,16 +440,26 @@ jobs:
           PY
           )"
 
-            echo "Downloading $(basename "$output")..."
+            echo "Downloading to $output ..."
             gdown "$file_id" -O "$output"
 
-            if [[ ! -s "$output" ]]; then
+            if [[ "$output" != */ && ! -s "$output" ]]; then
               echo "::error::Downloaded file is empty."
               exit 1
             fi
           }
 
-          download_file "$GAME_URL" "$WORK/game.download"
+          # The game: RAR part 1 (GAME_URL), part 2 (GAME_URL2), part 3 (GAME_URL3)
+          mkdir -p "$WORK/game_parts"
+          download_file "$GAME_URL" "$WORK/game_parts/"
+          if [[ -n "${GAME_URL2:-}" ]]; then
+            download_file "$GAME_URL2" "$WORK/game_parts/"
+          fi
+          if [[ -n "${GAME_URL3:-}" ]]; then
+            download_file "$GAME_URL3" "$WORK/game_parts/"
+          fi
+          ls -la "$WORK/game_parts"
+
           download_file "$KEYS_URL" "$WORK/prod.keys"
 
           if [[ -n "${UPDATE_URL:-}" ]]; then
@@ -559,11 +470,8 @@ jobs:
             download_file "$DLC_URL" "$WORK/dlc.download"
           fi
 
-          if [[ -n "${DLC2_URL:-}" ]]; then
-            download_file "$DLC2_URL" "$WORK/dlc2.download"
-          fi
-
           chmod 600 "$WORK/prod.keys"
+          df -h "$RUNNER_TEMP" || true
 
       - name: Extract archives and prepare Game Packages (move, not copy)
         if: ${{ !inputs.diagnostics_only }}
@@ -575,6 +483,7 @@ jobs:
           mkdir -p "$GAME_DIR"
 
           python - "$WORK" "$GAME_DIR" <<'PY'
+          import re
           import shutil
           import subprocess
           import sys
@@ -608,6 +517,46 @@ jobs:
               shutil.move(str(source), str(target))
               print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
 
+          def extract(first, out):
+              # unar first; 7-Zip as a fallback (it also reads RAR5 multi-part sets)
+              try:
+                  subprocess.run(["unar", "-o", str(out), str(first)], check=True)
+              except subprocess.CalledProcessError:
+                  print("unar failed; trying 7-Zip")
+                  sevenz = shutil.which("7zz") or shutil.which("7z")
+                  if not sevenz:
+                      raise
+                  subprocess.run([sevenz, "x", "-y", f"-o{out}", str(first)], check=True)
+
+          def process_game_parts():
+              parts_dir = work / "game_parts"
+              files = sorted(p for p in parts_dir.iterdir() if p.is_file()) if parts_dir.exists() else []
+              if not files:
+                  raise SystemExit("No game files were downloaded.")
+              print("game parts:", [f"{p.name} ({p.stat().st_size:,})" for p in files])
+              first = next((p for p in files if re.search(r"\.part0*1\.rar$", p.name, re.I)), None)
+              if first is None:
+                  first = next((p for p in files if re.search(r"\.(7z\.0*1|001)$", p.name, re.I)), None)
+              if first is None:
+                  first = next((p for p in files if p.suffix.lower() == ".rar"), None)   # old style: game.rar + game.r00
+              if first is None:
+                  first = files[0]
+              with first.open("rb") as f:
+                  signature = f.read(0x110)
+              if any(signature.startswith(magic) for magic in archive_signatures):
+                  extract_dir = work / "extracted-game"
+                  extract_dir.mkdir(parents=True, exist_ok=True)
+                  extract(first, extract_dir)
+                  shutil.rmtree(parts_dir)   # give the disk space of the RAR parts back at once
+                  for p in sorted(extract_dir.rglob("*")):
+                      if p.is_file() and p.suffix.lower() in package_extensions:
+                          add_package(p, "game")
+              else:
+                  ext = detect_package_type(first) or ".nsp"
+                  target = game_dir / f"game{ext}"
+                  shutil.move(str(first), str(target))
+                  print(f"Added game: {target.name} ({target.stat().st_size:,} bytes)")
+
           def process_download(label):
               source = work / f"{label}.download"
               if not source.exists():
@@ -619,7 +568,7 @@ jobs:
               if is_archive:
                   extract_dir = work / f"extracted-{label}"
                   extract_dir.mkdir(parents=True, exist_ok=True)
-                  subprocess.run(["unar", "-o", str(extract_dir), str(source)], check=True)
+                  extract(source, extract_dir)
                   source.unlink()
                   for p in sorted(extract_dir.rglob("*")):
                       if p.is_file() and p.suffix.lower() in package_extensions:
@@ -630,10 +579,9 @@ jobs:
                   shutil.move(str(source), str(target))
                   print(f"Added {label}: {target.name} ({target.stat().st_size:,} bytes)")
 
-          process_download("game")
+          process_game_parts()
           process_download("update")
           process_download("dlc")
-          process_download("dlc2")
           PY
 
           df -h "$RUNNER_TEMP" || true
@@ -645,12 +593,10 @@ jobs:
           DM_GAME: ${{ inputs.profile_id }}
           DM_COPY_ROMFS: "NO"
           LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
-          LOCK_30FPS: ${{ inputs.lock_30fps }}
           EXTRA_ENV: ${{ inputs.extra_env }}
           USE_CAP: ${{ inputs.use_captured_gl_shaders }}
           PATCH_GL: ${{ inputs.patch_gl_bc }}
           NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
-          EXPORT_TF: ${{ inputs.export_text_fonts }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
         run: |
@@ -925,66 +871,53 @@ jobs:
               }
               for (int i = 0; i < 16; i++) out[i] = pal[(bits >> (3 * i)) & 7];
           }
-          /* kind: 1 = BC1, 2 = BC2, 3 = BC3, 4 = BC4 (R8), 5 = BC5 (RG8), 6 = BC7 (RGBA8).
+          /* kind: 1 = BC1, 2 = BC2, 3 = BC3, 4 = BC4 (R8), 5 = BC5 (RG8).
              Decodes a w x h region of blocks (pitch = bytes per block row) into tightly packed texels.
-             Texel size: 4, 4, 4, 1, 2, 4. Returns 0 on success, -1 if the kind is not handled.
-             A big texture is decoded by several threads at once (one block row each): a texture upload must not hold the game for long. */
-          typedef struct { int kind, bpp, bsz; const uint8_t *src; size_t pitch; uint32_t w, h, bw; uint8_t *dst; } nobc_job;
-          static void nobc_row(void *ctx, size_t byi) {
-              const nobc_job *J = (const nobc_job *)ctx;
-              int kind = J->kind, bpp = J->bpp, bsz = J->bsz;
-              uint32_t by = (uint32_t)byi, w = J->w, h = J->h;
-              for (uint32_t bx = 0; bx < J->bw; bx++) {
-                  const uint8_t *b = J->src + (size_t)by * J->pitch + (size_t)bx * bsz;
-                  uint8_t px[16][4];
-                  uint8_t ch0[16], ch1[16];
-                  if (kind == 1) nobc_color_block(b, px, 0);
-                  else if (kind == 2) {
-                      nobc_color_block(b + 8, px, 1);
-                      for (int i = 0; i < 16; i++) {
-                          unsigned n = (b[i >> 1] >> ((i & 1) * 4)) & 15;
-                          px[i][3] = (uint8_t)(n * 17);
-                      }
-                  } else if (kind == 3) {
-                      nobc_color_block(b + 8, px, 1);
-                      nobc_chan_block(b, ch0);
-                      for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
-                  } else if (kind == 6) {
-                      nobc7_block(b, px);
-                  } else if (kind == 4) {
-                      nobc_chan_block(b, ch0);
-                  } else {
-                      nobc_chan_block(b, ch0);
-                      nobc_chan_block(b + 8, ch1);
-                  }
-                  for (int j = 0; j < 4; j++) {
-                      uint32_t y = by * 4 + (uint32_t)j;
-                      if (y >= h) break;
-                      for (int i = 0; i < 4; i++) {
-                          uint32_t x = bx * 4 + (uint32_t)i;
-                          if (x >= w) break;
-                          uint8_t *d = J->dst + ((size_t)y * w + x) * bpp;
-                          int k = j * 4 + i;
-                          if (kind <= 3 || kind == 6) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
-                          else if (kind == 4) d[0] = ch0[k];
-                          else { d[0] = ch0[k]; d[1] = ch1[k]; }
-                      }
-                  }
-              }
-          }
+             Texel size: 4, 4, 4, 1, 2. Returns 0 on success, -1 if the kind is not handled. */
           static int nobc_decode_kind(int kind, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst) {
+              int bpp = (kind <= 3 || kind == 6) ? 4 : (kind == 4 ? 1 : 2);
+              int bsz = (kind == 1 || kind == 4) ? 8 : 16;
+              uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
               if (kind < 1 || kind > 6) return -1;
-              nobc_job J;
-              J.kind = kind; J.bpp = (kind <= 3 || kind == 6) ? 4 : (kind == 4 ? 1 : 2); J.bsz = (kind == 1 || kind == 4) ? 8 : 16;
-              J.src = src; J.pitch = pitch; J.w = w; J.h = h; J.bw = (w + 3) / 4; J.dst = dst;
-              uint32_t bh = (h + 3) / 4;
-          #ifdef __APPLE__
-              if (bh >= 8 && (size_t)w * h >= 65536) {
-                  dispatch_apply_f(bh, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), &J, nobc_row);
-                  return 0;
+              for (uint32_t by = 0; by < bh; by++) {
+                  for (uint32_t bx = 0; bx < bw; bx++) {
+                      const uint8_t *b = src + (size_t)by * pitch + (size_t)bx * bsz;
+                      uint8_t px[16][4];
+                      uint8_t ch0[16], ch1[16];
+                      if (kind == 1) nobc_color_block(b, px, 0);
+                      else if (kind == 2) {
+                          nobc_color_block(b + 8, px, 1);
+                          for (int i = 0; i < 16; i++) {
+                              unsigned n = (b[i >> 1] >> ((i & 1) * 4)) & 15;
+                              px[i][3] = (uint8_t)(n * 17);
+                          }
+                      } else if (kind == 3) {
+                          nobc_color_block(b + 8, px, 1);
+                          nobc_chan_block(b, ch0);
+                          for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
+                      } else if (kind == 6) {
+                          nobc7_block(b, px);
+                      } else if (kind == 4) {
+                          nobc_chan_block(b, ch0);
+                      } else {
+                          nobc_chan_block(b, ch0);
+                          nobc_chan_block(b + 8, ch1);
+                      }
+                      for (int j = 0; j < 4; j++) {
+                          uint32_t y = by * 4 + (uint32_t)j;
+                          if (y >= h) break;
+                          for (int i = 0; i < 4; i++) {
+                              uint32_t x = bx * 4 + (uint32_t)i;
+                              if (x >= w) break;
+                              uint8_t *d = dst + ((size_t)y * w + x) * bpp;
+                              int k = j * 4 + i;
+                              if (kind <= 3 || kind == 6) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
+                              else if (kind == 4) d[0] = ch0[k];
+                              else { d[0] = ch0[k]; d[1] = ch1[k]; }
+                          }
+                      }
+                  }
               }
-          #endif
-              for (uint32_t by = 0; by < bh; by++) nobc_row(&J, by);
               return 0;
           }
           NOBC_CORE_EOF
@@ -1206,105 +1139,27 @@ jobs:
           print("patched", path)
           NX_UI_PY_EOF
 
-          cat > "$GLPATCH/cpk_export.py" <<'CPK_EXPORT_EOF'
-          import os, re, sys, traceback, zipfile
-
-          repo = os.getcwd()
-          sys.path[:0] = [os.path.join(repo, 'dm/tools'), os.path.join(repo, 'dm/gfx/tools')]
-          img, out, listing, log = sys.argv[1:5]
-          logf = open(log, 'w', encoding='utf-8')
-          def say(*a): print(*a, file=logf); logf.flush()
-
-          try:
-              import romfs
-              import cpk
-          except Exception:
-              say('import failed'); say(traceback.format_exc()); sys.exit(1)
-          say('cpk module:', getattr(cpk, '__file__', '?'), '| public:', [n for n in dir(cpk) if not n.startswith('_')][:40])
-
-          ARCH = ['/data/patch/2/launch.cpk', '/data/launch/dataRegion.cpk', '/data/launch/data1.cpk', '/data/sim/data2.cpk',
-                  '/data/launch/stage1.cpk', '/data/sim/stage2.cpk', '/data/launch/sound.cpk', '/data/launch/adx2.cpk']
-          PAT = re.compile(r'(msg|message|text|lang|font|fnt|string|dialog|subtitle|telop|scenario|caption|mess)', re.I)
-          MAXFILE, MAXTOTAL = 8 * 1024 * 1024, 300 * 1024 * 1024
-          total, taken = 0, 0
-          zf = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED)
-
-          def name_of(e): return str(e[0] if isinstance(e, (tuple, list)) else e)
-
-          with open(listing, 'w', encoding='utf-8') as L:
-              try:   # the small update CPK whole: it may be where a translation can go
-                  raw = romfs.Path(img + ARCH[0]).read_bytes()
-                  zf.writestr('raw' + ARCH[0], raw); total += len(raw); say('raw patch cpk bytes:', len(raw))
-              except Exception:
-                  say('raw patch cpk failed'); say(traceback.format_exc())
-              for a in ARCH:
-                  p = img + a
-                  try:
-                      entries = list(cpk.files(p))
-                  except Exception:
-                      say('listing failed for', a); say(traceback.format_exc()); continue
-                  say(a, 'entries:', len(entries), '| first:', repr(entries[0]) if entries else None)
-                  L.write('## %s\t%d entries\n' % (a, len(entries)))
-                  for e in entries:
-                      L.write(a + '\t' + '\t'.join(str(x) for x in (e if isinstance(e, (tuple, list)) else (e,))) + '\n')
-                  for e in entries:
-                      if not PAT.search(name_of(e)): continue
-                      try:
-                          data = cpk.read(p, e)
-                      except Exception:
-                          say('read failed', a, name_of(e)); continue
-                      if len(data) > MAXFILE or total + len(data) > MAXTOTAL: continue
-                      zf.writestr(a.strip('/').replace('/', '__') + '/' + name_of(e), data); total += len(data); taken += 1
-          say('files taken:', taken, 'bytes:', total)
-          zf.close()
-          CPK_EXPORT_EOF
-
           cat <<'EOF' > "$ENVF"
           DM_PROF_TEX_BC_CPU=1
           DM_SHOW_FPS=1
           EOF
 
-          # Preserve the game's original cadence and keep Console mode editable in the launcher.
-          # Do NOT bake DM_OPMODE into env.txt: that makes Docked / Handheld read-only.
-          # The 60 fps profile patch is disabled below, preserving the game's original cadence.
-          if [[ "${LOCK_30FPS:-true}" == "true" || "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
+          if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
             cat <<'EOF' >> "$ENVF"
-          # DM_OPMODE intentionally unset: player can choose Docked / Handheld in the launcher.
-          # Leave DM_PRESENT_UPSCALE to the in-app setting (Standard / MetalFX).
+          DM_OPMODE=0
+          DM_PRESENT_UPSCALE=off
           DM_FPS_TARGET=30
-          DM_FPS_HOLD=on
           EOF
-            # The game is 30 fps on the Switch. This repository's profile patches it to 60 fps (enable_60_fps in
-            # dm/games/<id>/patches.py, a code patch made when the IPA is built), so DM_FPS_TARGET cannot undo it.
-            # For the 30 fps lock the patch returns at once: the same path the patch takes when its functions are not found
-            # ("keep the original cadence"), which leaves the game's own two-blank wait and 30 fps.
-            PF="dm/games/${DM_GAME}/patches.py"
-            if [[ -f "$PF" ]] && grep -q '^def enable_60_fps(ctx):' "$PF"; then
-              python -c 'import sys,pathlib; p=pathlib.Path(sys.argv[1]); s=p.read_text(); k="def enable_60_fps(ctx):\n"; assert k in s; p.write_text(s.replace(k, k+"    return\n", 1))' "$PF"
-              git diff -- "$PF" > "$D/patches_30fps.diff" 2>&1 || true
-              echo "30 fps lock: the 60 fps code patch of $PF is switched off" >> "$D/gl_capture_result.txt"
-            else
-              echo "30 fps lock: no enable_60_fps in $PF (nothing to switch off)" >> "$D/gl_capture_result.txt"
-            fi
           fi
 
           if [[ -n "${EXTRA_ENV:-}" ]]; then
             echo "$EXTRA_ENV" | tr ';' '\n' \
               | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
-              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' \
-              | grep -v '^DM_OPMODE=' >> "$ENVF" || true
+              | grep -E '^DM_[A-Z0-9_]+=[^[:space:]]*$' >> "$ENVF" || true
           fi
 
           echo "--- env baked into the app ---"
           cat "$ENVF"
-
-          if [[ -f "$GAME_DIR/game.nsp" ]]; then
-            mv "$GAME_DIR/game.nsp" "$GAME_DIR/Game [$DM_GAME][v0].nsp"
-          fi
-          if [[ -f "$GAME_DIR/update.nsp" ]]; then
-            UPD_ID="${DM_GAME%000}800"
-            mv "$GAME_DIR/update.nsp" "$GAME_DIR/Update [$UPD_ID][v851968].nsp"
-          fi
 
           BUILD_SCRIPT="$(find . -maxdepth 5 -name "build_ipa_from_nsp.py" -not -path './own_repo/*' | head -n 1 || true)"
           if [[ -z "$BUILD_SCRIPT" ]]; then
@@ -1345,34 +1200,17 @@ jobs:
           }
 
           echo "=== run 1: plain build ==="
-          # Run 1 may stop at the GL shader capture (the packer boots the game on the Mac to capture its GLSL shaders; on the runner the
-          # game can abort): the work folder is kept, so the build goes on below with the captured shaders from the repo, and only a
-          # build without any IPA at the end stops the job.
-          RUN1_OK=0
-          if run_packer "$OUTPUT"; then
-            RUN1_OK=1
-            ls -lh "$OUTPUT"
-            cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
-            echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
-          else
-            cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run1_failed.log"
-            echo "run 1 (plain build): failed (see packer_run1_failed.log); the build goes on with the captured shaders" > "$D/gl_capture_result.txt"
-            rm -f "$OUTPUT"
-          fi
+          run_packer "$OUTPUT"
+          ls -lh "$OUTPUT"
+          cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
+          echo "run 1 (plain build): ok" > "$D/gl_capture_result.txt"
+          df -h "$RUNNER_TEMP" > "$D/disk_after_run1.txt" 2>&1 || true
 
           # File lists of the extracted game (names and sizes only, no game data): to see where the fonts and the texts are
           EXT="$GAME_DIR/${DM_GAME}_build/extract"
           if [[ -d "$EXT" ]]; then
             (cd "$EXT" && find . -maxdepth 5 -type d | head -n 800 > "$D/game_dirs.txt") || true
             (cd "$EXT" && find . -type f \( -iname '*font*' -o -iname '*.ttf' -o -iname '*.otf' -o -iname '*.bfttf' -o -iname '*msg*' -o -iname '*text*' -o -iname '*lang*' -o -iname '*.xfbin' \) -exec ls -l {} + 2>/dev/null | head -n 4000 > "$D/game_text_font_files.txt") || true
-            if [[ "${EXPORT_TF:-false}" == "true" ]]; then
-              IMG="$(find "$EXT" -maxdepth 2 -name RomFS.img | head -n 1)"
-              if [[ -n "$IMG" ]]; then
-                python "$GLPATCH/cpk_export.py" "$IMG" "$RUNNER_TEMP/NxNative-TextFont.zip" "$D/cpk_listing.tsv" "$D/cpk_export.log" || echo "cpk export failed (see diag/cpk_export.log)" >> "$D/gl_capture_result.txt"
-              else
-                echo "RomFS.img not found for the CPK export" >> "$D/gl_capture_result.txt"
-              fi
-            fi
           fi
 
           # Collect the GLSL files captured on the iPhone (zip in the repo root,
@@ -1382,17 +1220,17 @@ jobs:
           mkdir -p "$CAP_TMP"
           CAP_COUNT=0
           if [[ "${USE_CAP:-true}" == "true" ]]; then
-            if [[ -f "$WORKSPACE/own_repo/gl_capture.zip" ]]; then
-              unzip -o -q "$WORKSPACE/own_repo/gl_capture.zip" -d "$CAP_TMP" || true
+            if [[ -f "$WORKSPACE/own_repo/gl_capture_connections.zip" ]]; then
+              unzip -o -q "$WORKSPACE/own_repo/gl_capture_connections.zip" -d "$CAP_TMP" || true
             fi
-            if [[ -d "$WORKSPACE/own_repo/gl_capture_input" ]]; then
-              cp -R "$WORKSPACE/own_repo/gl_capture_input/." "$CAP_TMP/" 2>/dev/null || true
+            if [[ -d "$WORKSPACE/own_repo/gl_capture_input_connections" ]]; then
+              cp -R "$WORKSPACE/own_repo/gl_capture_input_connections/." "$CAP_TMP/" 2>/dev/null || true
             fi
             CAP_COUNT="$(find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' | wc -l | tr -d ' ')"
           fi
           echo "captured GLSL files found: $CAP_COUNT"
 
-          if [[ "$CAP_COUNT" -gt 0 ]]; then
+          if [[ "$CAP_COUNT" -gt 0 || "${PATCH_GL:-true}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
             PROFILE_DIR="$GAME_DIR/${DM_GAME}_build/profile/${DM_GAME}"
             VER_DIR="$(find "$GAME_DIR/${DM_GAME}_build/extract" -maxdepth 1 -type d -name 'v*' | head -n 1)"
             echo "profile folder: $PROFILE_DIR"
@@ -1415,14 +1253,17 @@ jobs:
               fi
 
               if [[ "$PATCH_OK" -eq 1 ]]; then
-                mkdir -p "$VER_DIR/gl_capture"
-                find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' \
-                  -exec cp {} "$VER_DIR/gl_capture/" \;
-                {
-                  echo "# GLSL sources captured on the iPhone with DM_GL_CAPTURE; <key>.vert / <key>.frag"
-                  (cd "$VER_DIR/gl_capture" && ls | grep -E '^[0-9a-f]{16}\.(vert|frag)$' | LC_ALL=C sort)
-                } > "$PROFILE_DIR/gl_capture.tsv"
-                COUNT="$(grep -vc '^#' "$PROFILE_DIR/gl_capture.tsv" || true)"
+                COUNT=0
+                if [[ "$CAP_COUNT" -gt 0 ]]; then
+                  mkdir -p "$VER_DIR/gl_capture"
+                  find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' \
+                    -exec cp {} "$VER_DIR/gl_capture/" \;
+                  {
+                    echo "# GLSL sources captured on the iPhone with DM_GL_CAPTURE; <key>.vert / <key>.frag"
+                    (cd "$VER_DIR/gl_capture" && ls | grep -E '^[0-9a-f]{16}\.(vert|frag)$' | LC_ALL=C sort)
+                  } > "$PROFILE_DIR/gl_capture.tsv"
+                  COUNT="$(grep -vc '^#' "$PROFILE_DIR/gl_capture.tsv" || true)"
+                fi
                 echo "using $COUNT captured GLSL sources"
 
                 # Black and orange touch buttons with Naruto icons (kept apart from the GL patch so it can be dropped alone)
@@ -1469,27 +1310,70 @@ jobs:
                   fi
                   if [[ "$RETRY_OK" -eq 0 ]]; then
                     rm -f "$PROFILE_DIR/gl_capture.tsv"
-                    if [[ "$RUN1_OK" -eq 1 ]]; then
-                      cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
-                      echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
-                    else
-                      rm -f "$OUTPUT"
-                      echo "run 1 and run 2 failed - there is no IPA (see packer_run1_failed.log and packer_run2_failed.log)" >> "$D/gl_capture_result.txt"
-                    fi
+                    cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
+                    echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/gl_capture_result.txt"
                   fi
                 fi
               fi
             fi
           else
-            echo "no captured GLSL files found (gl_capture.zip in the repo root), or the option is off: plain build only" >> "$D/gl_capture_result.txt"
+            echo "no captured GLSL files found (gl_capture_connections.zip in the repo root), or the option is off: plain build only" >> "$D/gl_capture_result.txt"
           fi
 
           cat "$D/gl_capture_result.txt"
-          if [[ ! -s "$OUTPUT" ]]; then
-            echo "::error::no IPA was built: see packer_run1_failed.log and packer_run2_failed.log in the diagnostics"
+          ls -lh "$OUTPUT"
+
+      - name: Prepare RomFS as one file (no parts, no zip)
+        if: ${{ !inputs.diagnostics_only && !inputs.ipa_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+
+          # 1) the place the packer reported ("image stays at ..."); 2) otherwise search for RomFS.img
+          image=""
+          if [[ -f "$RUNNER_TEMP/packer_try.log" ]]; then
+            image="$(grep -a "image stays at" "$RUNNER_TEMP/packer_try.log" | tail -1 | sed -E 's/.*image stays at //; s/[)[:space:]]+$//' || true)"
+          fi
+          if [[ -z "$image" || ! -f "$image" ]]; then
+            image="$(find "$RUNNER_TEMP" -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) -print 2>/dev/null | head -n 1 || true)"
+          fi
+          if [[ -z "$image" || ! -f "$image" ]]; then
+            echo "::error::The RomFS image was not found (see diag/romfs_search.txt)."
             exit 1
           fi
-          ls -lh "$OUTPUT"
+          echo "RomFS image: $image"
+          echo "$image" > "$D/romfs_path.txt"
+
+          # The IPA must not carry the RomFS inside (that is the point of --romfs separate)
+          if unzip -l "$RUNNER_TEMP/NxNative.ipa" | grep -Eiq '\.app/(romfs\.img|romfs/)'; then
+            echo "::warning::The IPA contains the RomFS inside. The packer did not separate it."
+          fi
+
+          # One file, named romfs.img. A hard link needs no extra disk space.
+          mkdir -p "$RUNNER_TEMP/out"
+          ln -f "$image" "$RUNNER_TEMP/out/romfs.img" 2>/dev/null || mv "$image" "$RUNNER_TEMP/out/romfs.img"
+          ls -lh "$RUNNER_TEMP/out/romfs.img"
+          df -h "$RUNNER_TEMP" | tail -1
+
+      - name: Upload IPA (single file, no zip)
+        if: ${{ !inputs.diagnostics_only }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/NxNative.ipa
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload RomFS (single file, no zip)
+        if: ${{ !inputs.diagnostics_only && !inputs.ipa_only }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/out/romfs.img
+          archive: false
+          retention-days: 3
+          if-no-files-found: error
 
       - name: Collect shader diagnostics
         if: always()
@@ -1510,59 +1394,20 @@ jobs:
             cp "$m" "$D/romfs_manifest.tsv" 2>/dev/null
           done
           cp "$RUNNER_TEMP"/GameFiles/*_build/extract/*/RomFS.img.formats "$D/" 2>/dev/null
+          find "$RUNNER_TEMP" -type f -iname '*romfs*' -exec ls -l {} + > "$D/romfs_search.txt" 2>&1
           ls -la "$D"
           exit 0
 
-      - name: Publish results to a private release (no artifact quota)
+      - name: Package diagnostics and build logs
         if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PUBLISH_ROMFS: ${{ inputs.publish_romfs }}
         shell: bash
         run: |
           set +e
           shopt -s nullglob
-          OUT="$RUNNER_TEMP/release-files"          # the IPA, the diagnostics and the logs: one release
-          OUTR="$RUNNER_TEMP/release-romfs"         # the RomFS image (in parts): a release of its own
-          mkdir -p "$OUT" "$OUTR"
+          OUT="$RUNNER_TEMP/zips"
+          mkdir -p "$OUT" "$RUNNER_TEMP/diag"
 
-          if [[ -s "$RUNNER_TEMP/NxNative.ipa" ]]; then
-            cp "$RUNNER_TEMP/NxNative.ipa" "$OUT/NxNative.ipa"
-          fi
-          if [[ -s "$RUNNER_TEMP/NxNative-plain.ipa" ]] && ! cmp -s "$RUNNER_TEMP/NxNative.ipa" "$RUNNER_TEMP/NxNative-plain.ipa"; then
-            cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUT/NxNative-plain.ipa"
-          fi
-
-          if [[ -s "$RUNNER_TEMP/NxNative-TextFont.zip" ]]; then
-            cp "$RUNNER_TEMP/NxNative-TextFont.zip" "$OUT/NxNative-TextFont.zip"
-          fi
-
-          # RomFS.img (separate RomFS build). GitHub allows at most 2 GiB per release file,
-          # so a bigger image is cut into 1900 MiB parts. Join them again with:
-          #   Mac/Linux: cat RomFS.img.part-* > RomFS.img
-          #   Windows:   copy /b RomFS.img.part-aa+RomFS.img.part-ab+... RomFS.img
-          mkdir -p "$RUNNER_TEMP/diag"
-          find "$RUNNER_TEMP" \( -path "$OUT" -o -path "$OUTR" \) -prune -o -type f -iname '*romfs*' -exec ls -l {} + > "$RUNNER_TEMP/diag/romfs_search.txt" 2>&1
-          if [[ "${PUBLISH_ROMFS:-false}" == "true" ]]; then
-            ROMFS="$(find "$RUNNER_TEMP" \( -path "$OUT" -o -path "$OUTR" \) -prune -o -type f \( -iname 'RomFS.img' -o -iname 'romfs*.img' \) -print 2>/dev/null | head -n 1)"
-            if [[ -n "$ROMFS" ]]; then
-              echo "RomFS found: $ROMFS"
-              RSIZE="$(wc -c < "$ROMFS" | tr -d ' ')"
-              echo "RomFS size: $RSIZE bytes"
-              shasum -a 256 "$ROMFS" | awk '{print $1 "  RomFS.img"}' > "$OUTR/RomFS.sha256.txt"
-              if [[ "$RSIZE" -gt 2000000000 ]]; then
-                split -b 1900m "$ROMFS" "$OUTR/RomFS.img.part-" && rm -f "$ROMFS"
-              else
-                mv "$ROMFS" "$OUTR/RomFS.img"
-              fi
-            else
-              echo "RomFS.img was not found (see diag/romfs_search.txt)"
-            fi
-          fi
-
-          if [[ -d "$RUNNER_TEMP/diag" ]]; then
-            (cd "$RUNNER_TEMP" && zip -qr "$OUT/NxNative-Diagnostics.zip" diag)
-          fi
+          (cd "$RUNNER_TEMP" && zip -qr "$OUT/NxNative-Diagnostics.zip" diag)
 
           cd "$RUNNER_TEMP"
           LOG_ITEMS=()
@@ -1572,27 +1417,26 @@ jobs:
           if [[ ${#LOG_ITEMS[@]} -gt 0 ]]; then
             zip -qr "$OUT/NxNative-Build-Logs.zip" "${LOG_ITEMS[@]}"
           fi
-
           ls -lh "$OUT"
-          if [[ -n "$(ls -A "$OUT")" ]]; then
-            TAG="build-${GITHUB_RUN_NUMBER}"
-            gh release create "$TAG" "$OUT"/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Build ${GITHUB_RUN_NUMBER}" \
-              --notes "Private build output (IPA, diagnostics, logs)"
-          else
-            echo "Nothing to publish."
-          fi
-
-          # The RomFS image goes in a second release, after the first one is up (the IPA is there even if this upload is slow or fails)
-          ls -lh "$OUTR"
-          if [[ -n "$(ls -A "$OUTR")" ]]; then
-            gh release create "build-${GITHUB_RUN_NUMBER}-romfs" "$OUTR"/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Build ${GITHUB_RUN_NUMBER} - RomFS" \
-              --notes "RomFS image of the build build-${GITHUB_RUN_NUMBER}, in parts when bigger than 2 GB: join them (cat RomFS.img.part-* > romfs.img)"
-          fi
           exit 0
+
+      - name: Upload diagnostics (single zip)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/zips/NxNative-Diagnostics.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload build logs (single zip)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/zips/NxNative-Build-Logs.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Clean up downloaded files and keys
         if: always()
@@ -1603,5 +1447,5 @@ jobs:
             "$RUNNER_TEMP/GameFiles" \
             "$RUNNER_TEMP/gl_cap_in" \
             "$RUNNER_TEMP/glpatch" \
-            "$RUNNER_TEMP/release-files" \
-            "$RUNNER_TEMP/release-romfs"
+            "$RUNNER_TEMP/out" \
+            "$RUNNER_TEMP/zips"
