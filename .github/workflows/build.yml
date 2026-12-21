@@ -30,7 +30,7 @@ on:
         type: boolean
         default: true
       capture_shaders:
-        description: "Bake DM_GLSLC_CAPTURE=glslc_play into the app: while you play, the shaders the game compiles are saved to Documents/glslc_play on the phone. Copy that folder, zip it as glslc_play_connections.zip, put it in the repo root and build again"
+        description: "Bake DM_GL_CAPTURE=gl_capture into the app: the game also draws its UI with OpenGL, and those GLSL shaders are saved on the phone while you play (a folder gl_capture of .vert/.frag files). Copy that folder, zip it as gl_capture_connections.zip, put it in the repo root"
         required: true
         type: boolean
         default: true
@@ -861,7 +861,7 @@ jobs:
           : > "$ENVF"
           echo "DM_SHOW_FPS=1" >> "$ENVF"
           if [[ "${CAPTURE_SHADERS:-true}" == "true" ]]; then
-            echo "DM_GLSLC_CAPTURE=glslc_play" >> "$ENVF"
+            echo "DM_GL_CAPTURE=gl_capture" >> "$ENVF"
           fi
 
           if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
