@@ -24,16 +24,26 @@ on:
         options:
           - "true"
           - "false"
+      use_captured_gl_shaders:
+        description: "Connections also draws with OpenGL (UI, text, some world parts). Use the GLSL files in gl_capture_connections.zip in the repo root (a zip with .vert/.frag files, the folder name inside does not matter)"
+        required: true
+        type: boolean
+        default: true
+      patch_gl_bc:
+        description: "Patch the GL texture code (A15 and older decode BC1-BC5 and BC7 on the CPU instead of leaving the texture empty)"
+        required: true
+        type: boolean
+        default: true
       use_glslc_play:
         description: "NVN shaders the game compiled while it was played on the iPhone (DM_GLSLC_CAPTURE): glslc_play_connections.zip in this repo, passed to the packer with --glslc-play for a second build. No file = nothing happens"
         required: true
         type: boolean
         default: true
       capture_shaders:
-        description: "Bake DM_GL_CAPTURE=gl_capture into the app: the game also draws its UI with OpenGL, and those GLSL shaders are saved on the phone while you play (a folder gl_capture of .vert/.frag files). Copy that folder, zip it as gl_capture_connections.zip, put it in the repo root"
+        description: "Bake DM_GL_CAPTURE=gl_capture into the app (saves new GLSL shaders on the phone while you play; the relative folder cannot be written on iOS, so leave it off unless you set a full path in extra_env)"
         required: true
         type: boolean
-        default: true
+        default: false
       export_text_fonts:
         description: "Read RomFS.img and publish NxNative-TextFont.zip (UI .gfx files, fonts, Scaleform shader cache, text-like files from the CPKs) and cpk_listing.tsv (every file in the CPKs) in the diagnostics"
         required: true
@@ -622,6 +632,8 @@ jobs:
           USE_GLSLC: ${{ inputs.use_glslc_play }}
           EXPORT_TF: ${{ inputs.export_text_fonts }}
           CAPTURE_SHADERS: ${{ inputs.capture_shaders }}
+          USE_CAP: ${{ inputs.use_captured_gl_shaders }}
+          PATCH_GL: ${{ inputs.patch_gl_bc }}
           INPUT_DEVICE: ${{ inputs.device }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
@@ -634,6 +646,402 @@ jobs:
           D="$RUNNER_TEMP/diag"
           GLPATCH="$RUNNER_TEMP/glpatch"
           mkdir -p "$D" "$GLPATCH"
+
+          # Files of the GL texture patch (applied only before run 2)
+          cat > "$GLPATCH/nobc_core.h" <<'NOBC_CORE_EOF'
+          /* BC7 (unsigned RGBA) CPU decoder. Self contained; the partition tables are the standard BC7 ones. */
+          static const uint8_t nobc7_p2[64][16] = {
+              {0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1},
+              {0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,1},
+              {0,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1},
+              {0,0,0,1,0,0,1,1,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,1,0,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,1,0,1,1,1,1,1,1,1},
+              {0,0,0,1,0,0,1,1,0,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,1,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,1,0,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,1,0,1,1,1},
+              {0,0,0,1,0,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1},
+              {0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1},
+              {0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1},
+              {0,0,0,0,1,0,0,0,1,1,1,0,1,1,1,1},
+              {0,1,1,1,0,0,0,1,0,0,0,0,0,0,0,0},
+              {0,0,0,0,0,0,0,0,1,0,0,0,1,1,1,0},
+              {0,1,1,1,0,0,1,1,0,0,0,1,0,0,0,0},
+              {0,0,1,1,0,0,0,1,0,0,0,0,0,0,0,0},
+              {0,0,0,0,1,0,0,0,1,1,0,0,1,1,1,0},
+              {0,0,0,0,0,0,0,0,1,0,0,0,1,1,0,0},
+              {0,1,1,1,0,0,1,1,0,0,1,1,0,0,0,1},
+              {0,0,1,1,0,0,0,1,0,0,0,1,0,0,0,0},
+              {0,0,0,0,1,0,0,0,1,0,0,0,1,1,0,0},
+              {0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0},
+              {0,0,1,1,0,1,1,0,0,1,1,0,1,1,0,0},
+              {0,0,0,1,0,1,1,1,1,1,1,0,1,0,0,0},
+              {0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0},
+              {0,1,1,1,0,0,0,1,1,0,0,0,1,1,1,0},
+              {0,0,1,1,1,0,0,1,1,0,0,1,1,1,0,0},
+              {0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1},
+              {0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1},
+              {0,1,0,1,1,0,1,0,0,1,0,1,1,0,1,0},
+              {0,0,1,1,0,0,1,1,1,1,0,0,1,1,0,0},
+              {0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0},
+              {0,1,0,1,0,1,0,1,1,0,1,0,1,0,1,0},
+              {0,1,1,0,1,0,0,1,0,1,1,0,1,0,0,1},
+              {0,1,0,1,1,0,1,0,1,0,1,0,0,1,0,1},
+              {0,1,1,1,0,0,1,1,1,1,0,0,1,1,1,0},
+              {0,0,0,1,0,0,1,1,1,1,0,0,1,0,0,0},
+              {0,0,1,1,0,0,1,0,0,1,0,0,1,1,0,0},
+              {0,0,1,1,1,0,1,1,1,1,0,1,1,1,0,0},
+              {0,1,1,0,1,0,0,1,1,0,0,1,0,1,1,0},
+              {0,0,1,1,1,1,0,0,1,1,0,0,0,0,1,1},
+              {0,1,1,0,0,1,1,0,1,0,0,1,1,0,0,1},
+              {0,0,0,0,0,1,1,0,0,1,1,0,0,0,0,0},
+              {0,1,0,0,1,1,1,0,0,1,0,0,0,0,0,0},
+              {0,0,1,0,0,1,1,1,0,0,1,0,0,0,0,0},
+              {0,0,0,0,0,0,1,0,0,1,1,1,0,0,1,0},
+              {0,0,0,0,0,1,0,0,1,1,1,0,0,1,0,0},
+              {0,1,1,0,1,1,0,0,1,0,0,1,0,0,1,1},
+              {0,0,1,1,0,1,1,0,1,1,0,0,1,0,0,1},
+              {0,1,1,0,0,0,1,1,1,0,0,1,1,1,0,0},
+              {0,0,1,1,1,0,0,1,1,1,0,0,0,1,1,0},
+              {0,1,1,0,1,1,0,0,1,1,0,0,1,0,0,1},
+              {0,1,1,0,0,0,1,1,0,0,1,1,1,0,0,1},
+              {0,1,1,1,1,1,1,0,1,0,0,0,0,0,0,1},
+              {0,0,0,1,1,0,0,0,1,1,1,0,0,1,1,1},
+              {0,0,0,0,1,1,1,1,0,0,1,1,0,0,1,1},
+              {0,0,1,1,0,0,1,1,1,1,1,1,0,0,0,0},
+              {0,0,1,0,0,0,1,0,1,1,1,0,1,1,1,0},
+              {0,1,0,0,0,1,0,0,0,1,1,1,0,1,1,1},
+          };
+          static const uint8_t nobc7_p3[64][16] = {
+              {0,0,1,1,0,0,1,1,0,2,2,1,2,2,2,2},
+              {0,0,0,1,0,0,1,1,2,2,1,1,2,2,2,1},
+              {0,0,0,0,2,0,0,1,2,2,1,1,2,2,1,1},
+              {0,2,2,2,0,0,2,2,0,0,1,1,0,1,1,1},
+              {0,0,0,0,0,0,0,0,1,1,2,2,1,1,2,2},
+              {0,0,1,1,0,0,1,1,0,0,2,2,0,0,2,2},
+              {0,0,2,2,0,0,2,2,1,1,1,1,1,1,1,1},
+              {0,0,1,1,0,0,1,1,2,2,1,1,2,2,1,1},
+              {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2},
+              {0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2},
+              {0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2},
+              {0,0,1,2,0,0,1,2,0,0,1,2,0,0,1,2},
+              {0,1,1,2,0,1,1,2,0,1,1,2,0,1,1,2},
+              {0,1,2,2,0,1,2,2,0,1,2,2,0,1,2,2},
+              {0,0,1,1,0,1,1,2,1,1,2,2,1,2,2,2},
+              {0,0,1,1,2,0,0,1,2,2,0,0,2,2,2,0},
+              {0,0,0,1,0,0,1,1,0,1,1,2,1,1,2,2},
+              {0,1,1,1,0,0,1,1,2,0,0,1,2,2,0,0},
+              {0,0,0,0,1,1,2,2,1,1,2,2,1,1,2,2},
+              {0,0,2,2,0,0,2,2,0,0,2,2,1,1,1,1},
+              {0,1,1,1,0,1,1,1,0,2,2,2,0,2,2,2},
+              {0,0,0,1,0,0,0,1,2,2,2,1,2,2,2,1},
+              {0,0,0,0,0,0,1,1,0,1,2,2,0,1,2,2},
+              {0,0,0,0,1,1,0,0,2,2,1,0,2,2,1,0},
+              {0,1,2,2,0,1,2,2,0,0,1,1,0,0,0,0},
+              {0,0,1,2,0,0,1,2,1,1,2,2,2,2,2,2},
+              {0,1,1,0,1,2,2,1,1,2,2,1,0,1,1,0},
+              {0,0,0,0,0,1,1,0,1,2,2,1,1,2,2,1},
+              {0,0,2,2,1,1,0,2,1,1,0,2,0,0,2,2},
+              {0,1,1,0,0,1,1,0,2,0,0,2,2,2,2,2},
+              {0,0,1,1,0,1,2,2,0,1,2,2,0,0,1,1},
+              {0,0,0,0,2,0,0,0,2,2,1,1,2,2,2,1},
+              {0,0,0,0,0,0,0,2,1,1,2,2,1,2,2,2},
+              {0,2,2,2,0,0,2,2,0,0,1,2,0,0,1,1},
+              {0,0,1,1,0,0,1,2,0,0,2,2,0,2,2,2},
+              {0,1,2,0,0,1,2,0,0,1,2,0,0,1,2,0},
+              {0,0,0,0,1,1,1,1,2,2,2,2,0,0,0,0},
+              {0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0},
+              {0,1,2,0,2,0,1,2,1,2,0,1,0,1,2,0},
+              {0,0,1,1,2,2,0,0,1,1,2,2,0,0,1,1},
+              {0,0,1,1,1,1,2,2,2,2,0,0,0,0,1,1},
+              {0,1,0,1,0,1,0,1,2,2,2,2,2,2,2,2},
+              {0,0,0,0,0,0,0,0,2,1,2,1,2,1,2,1},
+              {0,0,2,2,1,1,2,2,0,0,2,2,1,1,2,2},
+              {0,0,2,2,0,0,1,1,0,0,2,2,0,0,1,1},
+              {0,2,2,0,1,2,2,1,0,2,2,0,1,2,2,1},
+              {0,1,0,1,2,2,2,2,2,2,2,2,0,1,0,1},
+              {0,0,0,0,2,1,2,1,2,1,2,1,2,1,2,1},
+              {0,1,0,1,0,1,0,1,0,1,0,1,2,2,2,2},
+              {0,2,2,2,0,1,1,1,0,2,2,2,0,1,1,1},
+              {0,0,0,2,1,1,1,2,0,0,0,2,1,1,1,2},
+              {0,0,0,0,2,1,1,2,2,1,1,2,2,1,1,2},
+              {0,2,2,2,0,1,1,1,0,1,1,1,0,2,2,2},
+              {0,0,0,2,1,1,1,2,1,1,1,2,0,0,0,2},
+              {0,1,1,0,0,1,1,0,0,1,1,0,2,2,2,2},
+              {0,0,0,0,0,0,0,0,2,1,1,2,2,1,1,2},
+              {0,1,1,0,0,1,1,0,2,2,2,2,2,2,2,2},
+              {0,0,2,2,0,0,1,1,0,0,1,1,0,0,2,2},
+              {0,0,2,2,1,1,2,2,1,1,2,2,0,0,2,2},
+              {0,0,0,0,0,0,0,0,0,0,0,0,2,1,1,2},
+              {0,0,0,2,0,0,0,1,0,0,0,2,0,0,0,1},
+              {0,2,2,2,1,2,2,2,0,2,2,2,1,2,2,2},
+              {0,1,0,1,2,2,2,2,2,2,2,2,2,2,2,2},
+              {0,1,1,1,2,0,1,1,2,2,0,1,2,2,2,0},
+          };
+          static const uint8_t nobc7_a2[64] = {15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,2,8,2,2,8,8,15,2,8,2,2,8,8,2,2,15,15,6,8,2,8,15,15,2,8,2,2,2,15,15,6,6,2,6,8,15,15,2,2,15,15,15,15,15,2,2,15};
+          static const uint8_t nobc7_a3a[64] = {3,3,15,15,8,3,15,15,8,8,6,6,6,5,3,3,3,3,8,15,3,3,6,10,5,8,8,6,8,5,15,15,8,15,3,5,6,10,8,15,15,3,15,5,15,15,15,15,3,15,5,5,5,8,5,10,5,10,8,13,15,12,3,3};
+          static const uint8_t nobc7_a3b[64] = {15,8,8,3,15,15,3,8,15,15,15,15,15,15,15,8,15,8,15,3,15,8,15,8,3,15,6,10,15,15,10,8,15,3,15,10,10,8,9,10,6,15,8,15,3,6,6,8,15,3,15,15,15,15,15,15,15,15,15,15,3,15,15,8};
+          static const uint8_t nobc7_w2[4] = {0, 21, 43, 64};
+          static const uint8_t nobc7_w3[8] = {0, 9, 18, 27, 37, 46, 55, 64};
+          static const uint8_t nobc7_w4[16] = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
+          static inline unsigned nobc7_bits(const uint8_t *b, unsigned pos, unsigned n) {
+              unsigned v = 0;
+              for (unsigned i = 0; i < n; i++) v |= (unsigned)((b[(pos + i) >> 3] >> ((pos + i) & 7)) & 1) << i;
+              return v;
+          }
+          static inline unsigned nobc7_unq(unsigned v, unsigned n) { return n >= 8 ? v : (v << (8 - n)) | (v >> (2 * n - 8)); }
+          /* one 16 byte block -> 16 RGBA texels. An invalid block (mode bits all zero) gives transparent black. */
+          static void nobc7_block(const uint8_t *b, uint8_t out[16][4]) {
+              static const uint8_t SUBS[8] = {3, 2, 3, 2, 1, 1, 1, 2}, PB[8] = {4, 6, 6, 6, 0, 0, 0, 6},
+                  CB[8] = {4, 6, 5, 7, 5, 7, 7, 5}, AB[8] = {0, 0, 0, 0, 6, 8, 7, 5}, IB[8] = {3, 3, 2, 2, 2, 2, 4, 2};
+              int mode = 0;
+              while (mode < 8 && !((b[0] >> mode) & 1)) mode++;
+              if (mode >= 8) { for (int i = 0; i < 16; i++) out[i][0] = out[i][1] = out[i][2] = out[i][3] = 0; return; }
+              unsigned pos = mode + 1;
+              unsigned subs = SUBS[mode], part = nobc7_bits(b, pos, PB[mode]); pos += PB[mode];
+              unsigned rot = 0, isel = 0;
+              if (mode == 4 || mode == 5) { rot = nobc7_bits(b, pos, 2); pos += 2; }
+              if (mode == 4) { isel = nobc7_bits(b, pos, 1); pos += 1; }
+              unsigned ne = subs * 2, cb = CB[mode], ab = AB[mode];
+              unsigned ep[6][4];
+              for (int ch = 0; ch < 3; ch++) for (unsigned e = 0; e < ne; e++) { ep[e][ch] = nobc7_bits(b, pos, cb); pos += cb; }
+              if (ab) for (unsigned e = 0; e < ne; e++) { ep[e][3] = nobc7_bits(b, pos, ab); pos += ab; }
+              unsigned pbit[6] = {0, 0, 0, 0, 0, 0}, pb_bits = 0;
+              if (mode == 0 || mode == 3 || mode == 6 || mode == 7) {   /* one P-bit per endpoint */
+                  for (unsigned e = 0; e < ne; e++) { pbit[e] = nobc7_bits(b, pos, 1); pos += 1; }
+                  pb_bits = 1;
+              } else if (mode == 1) {   /* one P-bit shared by the two endpoints of a subset */
+                  for (unsigned s = 0; s < subs; s++) { pbit[2 * s] = pbit[2 * s + 1] = nobc7_bits(b, pos, 1); pos += 1; }
+                  pb_bits = 1;
+              }
+              uint8_t col[6][4];
+              for (unsigned e = 0; e < ne; e++) {
+                  for (int ch = 0; ch < 3; ch++) {
+                      unsigned v = ep[e][ch], n = cb;
+                      if (pb_bits) { v = (v << 1) | pbit[e]; n++; }
+                      col[e][ch] = (uint8_t)nobc7_unq(v, n);
+                  }
+                  if (ab) {
+                      unsigned v = ep[e][3], n = ab;
+                      if (pb_bits && mode != 1) { v = (v << 1) | pbit[e]; n++; }
+                      col[e][3] = (uint8_t)nobc7_unq(v, n);
+                  } else col[e][3] = 255;
+              }
+              uint8_t sub[16], anchor[3] = {0, 0, 0};
+              for (int i = 0; i < 16; i++) sub[i] = subs == 1 ? 0 : subs == 2 ? nobc7_p2[part][i] : nobc7_p3[part][i];
+              if (subs >= 2) anchor[1] = subs == 2 ? nobc7_a2[part] : nobc7_a3a[part];
+              if (subs == 3) anchor[2] = nobc7_a3b[part];
+              unsigned ib = IB[mode], ib2 = mode == 4 ? 3 : mode == 5 ? 2 : 0;
+              /* mode 4: 2 bit indices first, then 3 bit ones; mode 5: 2 bit colour indices, then 2 bit alpha indices */
+              unsigned idx[16], idx2[16];
+              for (int i = 0; i < 16; i++) {
+                  int is_anchor = (i == anchor[0] && sub[i] == 0) || (subs >= 2 && i == anchor[1] && sub[i] == 1) || (subs == 3 && i == anchor[2] && sub[i] == 2);
+                  unsigned n = ib - (is_anchor ? 1 : 0);
+                  idx[i] = nobc7_bits(b, pos, n); pos += n;
+              }
+              if (ib2) for (int i = 0; i < 16; i++) {
+                  unsigned n = ib2 - (i == 0 ? 1 : 0);
+                  idx2[i] = nobc7_bits(b, pos, n); pos += n;
+              }
+              for (int i = 0; i < 16; i++) {
+                  unsigned s = sub[i];
+                  const uint8_t *c0 = col[2 * s], *c1 = col[2 * s + 1];
+                  unsigned ci = idx[i], ai = idx[i], cbits = ib, abits = ib;
+                  if (mode == 4) {
+                      if (isel) { ci = idx2[i]; cbits = 3; ai = idx[i]; abits = 2; } else { ci = idx[i]; cbits = 2; ai = idx2[i]; abits = 3; }
+                  } else if (mode == 5) { ci = idx[i]; ai = idx2[i]; cbits = abits = 2; }
+                  const uint8_t *wc = cbits == 2 ? nobc7_w2 : cbits == 3 ? nobc7_w3 : nobc7_w4;
+                  const uint8_t *wa = abits == 2 ? nobc7_w2 : abits == 3 ? nobc7_w3 : nobc7_w4;
+                  uint8_t px[4];
+                  for (int ch = 0; ch < 3; ch++) px[ch] = (uint8_t)((c0[ch] * (64 - wc[ci]) + c1[ch] * wc[ci] + 32) >> 6);
+                  px[3] = ab ? (uint8_t)((c0[3] * (64 - wa[ai]) + c1[3] * wa[ai] + 32) >> 6) : 255;
+                  if (rot) { uint8_t t = px[3]; px[3] = px[rot - 1]; px[rot - 1] = t; }
+                  out[i][0] = px[0]; out[i][1] = px[1]; out[i][2] = px[2]; out[i][3] = px[3];
+              }
+          }
+          /* CPU decoders for BC1/BC2/BC3/BC4/BC5 (unsigned). Self contained. */
+          static inline void nobc_c565(uint16_t c, uint8_t *o) {
+              unsigned r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+              o[0] = (uint8_t)((r << 3) | (r >> 2));
+              o[1] = (uint8_t)((g << 2) | (g >> 4));
+              o[2] = (uint8_t)((b << 3) | (b >> 2));
+          }
+          /* colour block -> 16 RGBA texels; four_color forces the 4-colour mode (BC2/BC3) */
+          static void nobc_color_block(const uint8_t *b, uint8_t out[16][4], int four_color) {
+              uint16_t c0 = (uint16_t)(b[0] | (b[1] << 8)), c1 = (uint16_t)(b[2] | (b[3] << 8));
+              uint32_t bits = (uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
+              uint8_t col[4][4];
+              nobc_c565(c0, col[0]); nobc_c565(c1, col[1]);
+              col[0][3] = col[1][3] = 255;
+              if (c0 > c1 || four_color) {
+                  for (int i = 0; i < 3; i++) {
+                      col[2][i] = (uint8_t)((2 * col[0][i] + col[1][i]) / 3);
+                      col[3][i] = (uint8_t)((col[0][i] + 2 * col[1][i]) / 3);
+                  }
+                  col[2][3] = col[3][3] = 255;
+              } else {
+                  for (int i = 0; i < 3; i++) {
+                      col[2][i] = (uint8_t)((col[0][i] + col[1][i]) / 2);
+                      col[3][i] = 0;
+                  }
+                  col[2][3] = 255; col[3][3] = 0;
+              }
+              for (int i = 0; i < 16; i++) {
+                  const uint8_t *s = col[(bits >> (2 * i)) & 3];
+                  out[i][0] = s[0]; out[i][1] = s[1]; out[i][2] = s[2]; out[i][3] = s[3];
+              }
+          }
+          /* 8-byte single channel block (BC3 alpha, BC4, BC5 channel) -> 16 bytes */
+          static void nobc_chan_block(const uint8_t *b, uint8_t out[16]) {
+              uint8_t a0 = b[0], a1 = b[1], pal[8];
+              uint64_t bits = 0;
+              for (int i = 0; i < 6; i++) bits |= (uint64_t)b[2 + i] << (8 * i);
+              pal[0] = a0; pal[1] = a1;
+              if (a0 > a1) {
+                  for (int i = 1; i <= 6; i++) pal[1 + i] = (uint8_t)(((7 - i) * a0 + i * a1) / 7);
+              } else {
+                  for (int i = 1; i <= 4; i++) pal[1 + i] = (uint8_t)(((5 - i) * a0 + i * a1) / 5);
+                  pal[6] = 0; pal[7] = 255;
+              }
+              for (int i = 0; i < 16; i++) out[i] = pal[(bits >> (3 * i)) & 7];
+          }
+          /* kind: 1 = BC1, 2 = BC2, 3 = BC3, 4 = BC4 (R8), 5 = BC5 (RG8).
+             Decodes a w x h region of blocks (pitch = bytes per block row) into tightly packed texels.
+             Texel size: 4, 4, 4, 1, 2. Returns 0 on success, -1 if the kind is not handled. */
+          static int nobc_decode_kind(int kind, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst) {
+              int bpp = (kind <= 3 || kind == 6) ? 4 : (kind == 4 ? 1 : 2);
+              int bsz = (kind == 1 || kind == 4) ? 8 : 16;
+              uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+              if (kind < 1 || kind > 6) return -1;
+              for (uint32_t by = 0; by < bh; by++) {
+                  for (uint32_t bx = 0; bx < bw; bx++) {
+                      const uint8_t *b = src + (size_t)by * pitch + (size_t)bx * bsz;
+                      uint8_t px[16][4];
+                      uint8_t ch0[16], ch1[16];
+                      if (kind == 1) nobc_color_block(b, px, 0);
+                      else if (kind == 2) {
+                          nobc_color_block(b + 8, px, 1);
+                          for (int i = 0; i < 16; i++) {
+                              unsigned n = (b[i >> 1] >> ((i & 1) * 4)) & 15;
+                              px[i][3] = (uint8_t)(n * 17);
+                          }
+                      } else if (kind == 3) {
+                          nobc_color_block(b + 8, px, 1);
+                          nobc_chan_block(b, ch0);
+                          for (int i = 0; i < 16; i++) px[i][3] = ch0[i];
+                      } else if (kind == 6) {
+                          nobc7_block(b, px);
+                      } else if (kind == 4) {
+                          nobc_chan_block(b, ch0);
+                      } else {
+                          nobc_chan_block(b, ch0);
+                          nobc_chan_block(b + 8, ch1);
+                      }
+                      for (int j = 0; j < 4; j++) {
+                          uint32_t y = by * 4 + (uint32_t)j;
+                          if (y >= h) break;
+                          for (int i = 0; i < 4; i++) {
+                              uint32_t x = bx * 4 + (uint32_t)i;
+                              if (x >= w) break;
+                              uint8_t *d = dst + ((size_t)y * w + x) * bpp;
+                              int k = j * 4 + i;
+                              if (kind <= 3 || kind == 6) { d[0] = px[k][0]; d[1] = px[k][1]; d[2] = px[k][2]; d[3] = px[k][3]; }
+                              else if (kind == 4) d[0] = ch0[k];
+                              else { d[0] = ch0[k]; d[1] = ch1[k]; }
+                          }
+                      }
+                  }
+              }
+              return 0;
+          }
+          NOBC_CORE_EOF
+
+          cat > "$GLPATCH/apply_gl_nobc.py" <<'NOBC_PATCH_PY_EOF'
+          import re, sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/gfx/gl/hle_gl.m")
+          src = path.read_text(encoding="utf-8")
+          if "nobc_gl(void)" in src:
+              print("already patched"); sys.exit(0)
+
+          HELPERS = r'''// ---- GPUs without BC textures (A15 and older): BC1-BC5 are decoded on the CPU and the texture is made uncompressed ----
+          static int nobc_gl(void) {
+              static int v = -1;
+              if (v < 0) {
+                  const char *e = getenv("DM_GL_BC_CPU");
+                  v = (e && *e) ? (strcmp(e, "0") != 0) : ![g_dev supportsBCTextureCompression];
+              }
+              return v;
+          }
+          // 1..5: BC1..BC5, 6: BC7 (decoded); 9: other BC formats (texture made uncompressed and left empty); 0: not a BC format
+          static int nobc_kind(MTLPixelFormat pf) {
+              switch (pf) {
+              case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC1_RGBA_sRGB: return 1;
+              case MTLPixelFormatBC2_RGBA: case MTLPixelFormatBC2_RGBA_sRGB: return 2;
+              case MTLPixelFormatBC3_RGBA: case MTLPixelFormatBC3_RGBA_sRGB: return 3;
+              case MTLPixelFormatBC4_RUnorm: return 4;
+              case MTLPixelFormatBC5_RGUnorm: return 5;
+              case MTLPixelFormatBC4_RSnorm: case MTLPixelFormatBC5_RGSnorm:
+              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat:
+              return 9;
+              case MTLPixelFormatBC7_RGBAUnorm: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return 6;
+              default: return 0;
+              }
+          }
+          static MTLPixelFormat nobc_pf(MTLPixelFormat pf) {
+              switch (pf) {
+              case MTLPixelFormatBC1_RGBA: case MTLPixelFormatBC2_RGBA: case MTLPixelFormatBC3_RGBA: case MTLPixelFormatBC7_RGBAUnorm: return MTLPixelFormatRGBA8Unorm;
+              case MTLPixelFormatBC1_RGBA_sRGB: case MTLPixelFormatBC2_RGBA_sRGB: case MTLPixelFormatBC3_RGBA_sRGB: case MTLPixelFormatBC7_RGBAUnorm_sRGB: return MTLPixelFormatRGBA8Unorm_sRGB;
+              case MTLPixelFormatBC4_RUnorm: return MTLPixelFormatR8Unorm;
+              case MTLPixelFormatBC4_RSnorm: return MTLPixelFormatR8Snorm;
+              case MTLPixelFormatBC5_RGUnorm: return MTLPixelFormatRG8Unorm;
+              case MTLPixelFormatBC5_RGSnorm: return MTLPixelFormatRG8Snorm;
+              case MTLPixelFormatBC6H_RGBFloat: case MTLPixelFormatBC6H_RGBUfloat: return MTLPixelFormatRGBA16Float;
+              default: return pf;
+              }
+          }
+          static int nobc_tex(const tex_t *t) { return t->fmt >= 0 && nobc_gl() && nobc_kind(g_fmt[t->fmt].pf) != 0; }
+          ''' + Path(__file__).with_name("nobc_core.h").read_text() + "\n"
+
+          WRAPPER = r'''static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch);
+          // A texture made uncompressed because the GPU has no BC: the BC blocks given are decoded here first
+          static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              if (!nobc_tex(t)) { tex_write_raw(t, face, lv, x, y, z, w, h, data, pitch); return; }
+              int kind = nobc_kind(g_fmt[t->fmt].pf);
+              if (kind == 9) { static int nobc_once; if (!nobc_once++) NSLog(@"[nobc] a BC6H or Snorm texture is left empty (not decoded on this GPU)"); return; }
+              if (kind > 6 || !data || !w || !h) return;
+              int bpp = (kind <= 3 || kind == 6) ? 4 : kind == 4 ? 1 : 2;
+              uint8_t *tmp = (uint8_t *)calloc((size_t)w * h, (size_t)bpp);
+              if (!tmp) return;
+              nobc_decode_kind(kind, (const uint8_t *)data, pitch, w, h, tmp);
+              tex_write_raw(t, face, lv, x, y, z, w, h, tmp, (size_t)w * (size_t)bpp);
+              free(tmp);
+          }
+          static void tex_write_raw(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
+              g_n_up++;
+              size_t rows = nobc_tex(t) ? (size_t)h : fmt_rows(t->fmt, h);
+          '''
+
+          def rep(text, old, new, label):
+              n = text.count(old)
+              if n != 1:
+                  print(f"PATCH ANCHOR PROBLEM ({label}): found {n} times"); sys.exit(2)
+              return text.replace(old, new)
+
+          src = rep(src, "// Make the Metal texture from the levels given so far:", HELPERS + "// Make the Metal texture from the levels given so far:", "helpers")
+          src = rep(src, "td.pixelFormat = m->pf; td.width = t->w;", "td.pixelFormat = nobc_gl() ? nobc_pf(m->pf) : m->pf; td.width = t->w;", "pixelFormat")
+          old_hdr = ("static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {\n"
+                     "    g_n_up++;\n"
+                     "    size_t rows = fmt_rows(t->fmt, h);\n")
+          src = rep(src, old_hdr, WRAPPER, "tex_write")
+          path.write_text(src, encoding="utf-8")
+          print("patched", path)
+          NOBC_PATCH_PY_EOF
 
           cat > "$GLPATCH/nx_icons.h" <<'NX_ICONS_EOF'
           static inline CGPoint nxPt(CGPoint c, CGFloat s, CGFloat k, CGFloat x, CGFloat y) {   // icon-local (x, y) to a point, the icon turned by k radians
@@ -991,8 +1399,62 @@ jobs:
           echo "glslc-play files found: $GLSLC_COUNT (passed to the packer: $GLSLC_USED)"
           echo "glslc-play: $GLSLC_COUNT files found, passed to the packer in run 2: $GLSLC_USED" >> "$D/build_result.txt"
 
-          # Run 2 only when it differs from run 1: saved shaders or the Naruto UI theme
-          if [[ "$GLSLC_USED" -eq 1 || "${NARUTO_THEME:-true}" == "true" ]]; then
+          # GLSL files for the OpenGL part of the game: gl_capture_connections.zip in the repo root,
+          # or loose files in gl_capture_input_connections (any folder layout, only the .vert/.frag files count)
+          CAP_TMP="$RUNNER_TEMP/gl_cap_in"
+          rm -rf "$CAP_TMP"
+          mkdir -p "$CAP_TMP"
+          CAP_COUNT=0
+          if [[ "${USE_CAP:-true}" == "true" ]]; then
+            if [[ -f "$WORKSPACE/own_repo/gl_capture_connections.zip" ]]; then
+              unzip -o -q "$WORKSPACE/own_repo/gl_capture_connections.zip" -d "$CAP_TMP" || true
+            fi
+            if [[ -d "$WORKSPACE/own_repo/gl_capture_input_connections" ]]; then
+              cp -R "$WORKSPACE/own_repo/gl_capture_input_connections/." "$CAP_TMP/" 2>/dev/null || true
+            fi
+            CAP_COUNT="$(find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' | wc -l | tr -d ' ')"
+            if [[ "$CAP_COUNT" -eq 0 ]]; then
+              echo "::warning::No GLSL files found: put gl_capture_connections.zip in the root of this repository. The OpenGL part of the game (text, UI) stays without shaders."
+            fi
+          fi
+          echo "captured GLSL files found: $CAP_COUNT"
+          echo "GL capture: $CAP_COUNT GLSL files found" >> "$D/build_result.txt"
+
+          # Run 2 only when it differs from run 1: GLSL files, saved shaders, the GL texture patch or the Naruto UI theme
+          if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
+            PROFILE_DIR="$GAME_DIR/${DM_GAME}_build/profile/${DM_GAME}"
+            VER_DIR="$(find "$GAME_DIR/${DM_GAME}_build/extract" -maxdepth 1 -type d -name 'v*' | head -n 1)"
+            echo "profile folder: $PROFILE_DIR"
+            echo "version folder: $VER_DIR"
+            if [[ "$CAP_COUNT" -gt 0 ]]; then
+              if [[ -z "$VER_DIR" ]]; then
+                echo "::error::No extracted version folder found: the GLSL files cannot be used."
+                echo "GL capture: NOT used (no version folder)" >> "$D/build_result.txt"
+              else
+                mkdir -p "$VER_DIR/gl_capture"
+                find "$CAP_TMP" -type f \( -name '*.vert' -o -name '*.frag' \) ! -path '*/__MACOSX/*' ! -name '._*' \
+                  -exec cp {} "$VER_DIR/gl_capture/" \;
+                {
+                  echo "# GLSL sources captured on the iPhone with DM_GL_CAPTURE; <key>.vert / <key>.frag"
+                  (cd "$VER_DIR/gl_capture" && ls | grep -E '^[0-9a-f]{16}\.(vert|frag)$' | LC_ALL=C sort)
+                } > "$PROFILE_DIR/gl_capture.tsv"
+                echo "using $(grep -vc '^#' "$PROFILE_DIR/gl_capture.tsv" || true) captured GLSL sources"
+                echo "GL capture: gl_capture.tsv written" >> "$D/build_result.txt"
+              fi
+            fi
+
+            # Patch the GL texture code for GPUs without BC (A15 and older)
+            if [[ "${PATCH_GL:-true}" == "true" ]]; then
+              if python "$GLPATCH/apply_gl_nobc.py" dm/gfx/gl/hle_gl.m 2>&1 | tee "$D/gl_nobc_patch.txt"; then
+                git diff -- dm/gfx/gl/hle_gl.m > "$D/gl_nobc.diff" 2>&1 || true
+                echo "GL BC patch: applied" >> "$D/build_result.txt"
+              else
+                echo "GL BC patch: NOT applied (anchor problem in dm/gfx/gl/hle_gl.m)" >> "$D/build_result.txt"
+              fi
+            else
+              echo "GL BC patch: switched off" >> "$D/build_result.txt"
+            fi
+
             # Black and orange touch buttons with Naruto icons
             THEME_ON=0
             GP="dm/ios/Sources/DmGamepad.m"
@@ -1036,6 +1498,7 @@ jobs:
                 fi
               fi
               if [[ "$RETRY_OK" -eq 0 ]]; then
+                rm -f "$PROFILE_DIR/gl_capture.tsv"
                 cp "$RUNNER_TEMP/NxNative-plain.ipa" "$OUTPUT"
                 echo "run 2 failed - NxNative.ipa is the plain build" >> "$D/build_result.txt"
               fi
@@ -1180,6 +1643,7 @@ jobs:
             "$RUNNER_TEMP/nxnative" \
             "$RUNNER_TEMP/GameFiles" \
             "$RUNNER_TEMP/glpatch" \
+            "$RUNNER_TEMP/gl_cap_in" \
             "$RUNNER_TEMP/glslc_play" \
             "$RUNNER_TEMP/out" \
             "$RUNNER_TEMP/zips"
