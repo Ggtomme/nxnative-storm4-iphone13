@@ -29,8 +29,8 @@ on:
         required: true
         type: boolean
         default: true
-      no_bc_astc:
-        description: "A15 and older have no BC textures. Bake DM_NO_BC_ASTC=1 (BC textures are converted for the GPU). Only used on the BC fallback device"
+      capture_shaders:
+        description: "Bake DM_GLSLC_CAPTURE=glslc_play into the app: while you play, the shaders the game compiles are saved to Documents/glslc_play on the phone. Copy that folder, zip it as glslc_play_connections.zip, put it in the repo root and build again"
         required: true
         type: boolean
         default: true
@@ -611,7 +611,7 @@ jobs:
           df -h "$RUNNER_TEMP" || true
           ls -la "$GAME_DIR"
 
-      - name: Build unsigned IPA for iPhone 13 (separate RomFS, run-time shaders, BC to ASTC)
+      - name: Build unsigned IPA for iPhone 13 (separate RomFS, run-time shader capture)
         if: ${{ !inputs.diagnostics_only }}
         env:
           DM_GAME: ${{ inputs.profile_id }}
@@ -621,7 +621,7 @@ jobs:
           NARUTO_THEME: ${{ inputs.naruto_ui_theme }}
           USE_GLSLC: ${{ inputs.use_glslc_play }}
           EXPORT_TF: ${{ inputs.export_text_fonts }}
-          NO_BC_ASTC: ${{ inputs.no_bc_astc }}
+          CAPTURE_SHADERS: ${{ inputs.capture_shaders }}
           INPUT_DEVICE: ${{ inputs.device }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
@@ -856,12 +856,12 @@ jobs:
           zf.close()
           TEXT_EXPORT_EOF
 
-          # Settings baked into the app. DM_PROF_TEX_BC_CPU is not a setting of the source: it was removed.
-          # DM_NO_BC_ASTC is the one the source has for GPUs without BC textures (A15 and older).
+          # Settings baked into the app. DM_PROF_TEX_BC_CPU was removed: it is not a setting of the source.
+          # BC textures on a GPU without BC (A15 and older) are already stored as ASTC by default, so nothing is needed for that.
           : > "$ENVF"
           echo "DM_SHOW_FPS=1" >> "$ENVF"
-          if [[ "${NO_BC_ASTC:-true}" == "true" && "${INPUT_DEVICE:-}" != *"standard"* ]]; then
-            echo "DM_NO_BC_ASTC=1" >> "$ENVF"
+          if [[ "${CAPTURE_SHADERS:-true}" == "true" ]]; then
+            echo "DM_GLSLC_CAPTURE=glslc_play" >> "$ENVF"
           fi
 
           if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
