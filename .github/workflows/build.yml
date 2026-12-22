@@ -415,6 +415,13 @@ jobs:
           grep -rn -I -B3 -A12 -E 'DM_NO_BC_ASTC|DM_GLSLC_CAPTURE|DM_NVN_SHDUMP|DM_NVN_BC_ALIAS|DM_TEST_NO_BC' dm scripts docs README.md \
             --include='*.m' --include='*.mm' --include='*.c' --include='*.h' --include='*.py' --include='*.md' --include='*.swift' 2>/dev/null \
             | grep -v '/tests/' | cut -c1-400 | head -n 2500 > "$D/key_env_context.txt" || true
+          # Rendering switches that could matter for black sky / ground / shadows, with the lines around each use, and the graphics guide itself
+          grep -rn -I -B2 -A10 -E 'DM_NVN_RT_CONTINUE|DM_NVN_ROP_F16|DM_NVN_ROP_ROUND|DM_NVN_LAZY_CLEAR|DM_NVN_DEPTHOVR|DM_NVN_FB_DEPTH|DM_NVN_BLEND_ZERO|DM_NVN_CLEARLOG|DM_PSO_HYBRID|DM_NVN_ALIAS_SCOPE|DM_NVN_DEPTH_BOUNDS|DM_PRIM_MESH_TASKS' dm scripts docs README.md \
+            --include='*.m' --include='*.mm' --include='*.c' --include='*.h' --include='*.py' --include='*.md' 2>/dev/null \
+            | grep -v '/tests/' | cut -c1-500 | head -n 3000 > "$D/render_switches_context.txt" || true
+          for f in docs/agents/04-graphics.md dm/gfx/README.md; do
+            if [[ -f "$f" ]]; then head -c 400000 "$f" > "$D/$(echo "$f" | tr '/' '_')" || true; fi
+          done
           # The same settings as the docs describe them, and the iOS side (Documents folder, env.txt)
           grep -rn -I -i -E 'env\.txt|Documents' dm/ios scripts --include='*.m' --include='*.swift' --include='*.py' 2>/dev/null | cut -c1-300 | head -n 300 > "$D/ios_documents_refs.txt" || true
           grep -rn -I -i -E 'NO_BC|BC texture|supportsBCTextureCompression|ASTC' dm --include='*.m' --include='*.c' --include='*.h' --include='*.py' 2>/dev/null | grep -v '/tests/' | cut -c1-300 | head -n 400 > "$D/bc_astc_refs.txt" || true
