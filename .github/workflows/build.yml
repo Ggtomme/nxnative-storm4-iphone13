@@ -456,7 +456,7 @@ jobs:
           done
           # The graphics and host source code (text files only, each under 600 KB), so the rendering code itself can be read
           SRC_LIST="$RUNNER_TEMP/src_list.txt"
-          find dm/gfx dm/host dm/shader dm/tools -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.metal' -o -name '*.py' -o -name '*.md' -o -name '*.tsv' \) \
+          find dm/gfx dm/host dm/shader dm/tools -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.metal' -o -name '*.py' -o -name '*.md' -o -name '*.tsv' -o -name '*.inc' \) \
             -size -600k ! -path '*/tests/*' ! -path '*/third_party/*' ! -path '*/vendor/*' 2>/dev/null | LC_ALL=C sort > "$SRC_LIST" || true
           echo "source files listed: $(wc -l < "$SRC_LIST" | tr -d ' ')"
           if [[ -s "$SRC_LIST" ]]; then
@@ -465,7 +465,7 @@ jobs:
           fi
           # The big NVN / Metal backend files (over 600 KB, up to 12 MB each) in a second archive
           BIG_LIST="$RUNNER_TEMP/big_list.txt"
-          find dm/gfx/nvn dm/gfx/tex dm/gfx/msl dm/host -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.metal' \) \
+          find dm/gfx/nvn dm/gfx/tex dm/gfx/msl dm/host -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.metal' -o -name '*.inc' \) \
             -size +599k -size -12M 2>/dev/null | LC_ALL=C sort > "$BIG_LIST" || true
           echo "big source files listed: $(wc -l < "$BIG_LIST" | tr -d ' ')"
           cat "$BIG_LIST" || true
