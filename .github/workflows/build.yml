@@ -48,6 +48,11 @@ on:
         required: true
         type: boolean
         default: true
+      texinfo_all:
+        description: "Diagnostics for the character select glitches: log the storage and levels of every texture (DM_NVN_TEXINFO=all, up to 4000 lines) so textures that share memory can be found. Makes log.txt large; leave it off for normal play"
+        required: true
+        type: boolean
+        default: false
       use_glslc_play:
         description: "NVN shaders the game compiled while it was played on the iPhone (DM_GLSLC_CAPTURE): glslc_play_connections.zip in this repo, passed to the packer with --glslc-play for a second build. No file = nothing happens"
         required: true
@@ -708,6 +713,7 @@ jobs:
           USE_CAP: ${{ inputs.use_captured_gl_shaders }}
           PATCH_GL: ${{ inputs.patch_gl_bc }}
           PATCH_MIP: ${{ inputs.patch_mip_prefix }}
+          TEXINFO_ALL: ${{ inputs.texinfo_all }}
           INPUT_DEVICE: ${{ inputs.device }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
@@ -1139,6 +1145,31 @@ jobs:
           print("patched", path)
           MIP_PATCH_PY_EOF
 
+          cat > "$GLPATCH/apply_texinfo_all.py" <<'TEXINFO_PATCH_PY_EOF'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/gfx/nvn/nvn_mtl.m")
+          src = path.read_text(encoding="utf-8")
+          if "TEXINFO all patched" in src:
+              print("already patched"); sys.exit(0)
+          steps = [
+              ('ti = e && sscanf(e, "%ux%u", &tw, &th) == 2;',
+               'ti = e && (sscanf(e, "%ux%u", &tw, &th) == 2 || (!strcmp(e, "all") && (tw = th = 0, 1)));', 2),
+              ('t->d.width == tw && t->d.height == th',
+               '(!tw || (t->d.width == tw && t->d.height == th))', 3),
+              ('(n++ < 40 || n % 600 == 0)', '(n++ < 4000 || n % 600 == 0)', 2),
+          ]
+          for old, new, want in steps:
+              n = src.count(old)
+              if n != want:
+                  print(f"PATCH ANCHOR PROBLEM: {old[:40]!r} found {n} times, expected {want}"); sys.exit(2)
+              src = src.replace(old, new)
+          src += "\n// TEXINFO all patched\n"
+          path.write_text(src, encoding="utf-8")
+          print("patched", path)
+          TEXINFO_PATCH_PY_EOF
+
           cat > "$GLPATCH/nx_icons.h" <<'NX_ICONS_EOF'
           static inline CGPoint nxPt(CGPoint c, CGFloat s, CGFloat k, CGFloat x, CGFloat y) {   // icon-local (x, y) to a point, the icon turned by k radians
               return CGPointMake(c.x + s * (x * cos(k) - y * sin(k)), c.y + s * (x * sin(k) + y * cos(k)));
@@ -1364,6 +1395,9 @@ jobs:
           # BC textures on a GPU without BC (A15 and older) are already stored as ASTC by default, so nothing is needed for that.
           : > "$ENVF"
           echo "DM_SHOW_FPS=1" >> "$ENVF"
+          if [[ "${TEXINFO_ALL:-false}" == "true" ]]; then
+            echo "DM_NVN_TEXINFO=all" >> "$ENVF"
+          fi
           if [[ "${CAPTURE_SHADERS:-true}" == "true" ]]; then
             echo "DM_GL_CAPTURE=gl_capture" >> "$ENVF"
           fi
@@ -1521,7 +1555,7 @@ jobs:
           echo "GL capture: $CAP_COUNT GLSL files found" >> "$D/build_result.txt"
 
           # Run 2 only when it differs from run 1: GLSL files, saved shaders, the GL texture patch or the Naruto UI theme
-          if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${PATCH_MIP:-true}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
+          if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${PATCH_MIP:-true}" == "true" || "${TEXINFO_ALL:-false}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
             PROFILE_DIR="$GAME_DIR/${DM_GAME}_build/profile/${DM_GAME}"
             VER_DIR="$(find "$GAME_DIR/${DM_GAME}_build/extract" -maxdepth 1 -type d -name 'v*' | head -n 1)"
             echo "profile folder: $PROFILE_DIR"
@@ -1565,6 +1599,15 @@ jobs:
               fi
             else
               echo "mip prefix patch: switched off" >> "$D/build_result.txt"
+            fi
+
+            # Log every texture (character select diagnostics)
+            if [[ "${TEXINFO_ALL:-false}" == "true" ]]; then
+              if python "$GLPATCH/apply_texinfo_all.py" dm/gfx/nvn/nvn_mtl.m 2>&1 | tee "$D/texinfo_all_patch.txt"; then
+                echo "texinfo all patch: $(tail -n 1 "$D/texinfo_all_patch.txt")" >> "$D/build_result.txt"
+              else
+                echo "texinfo all patch: NOT applied (anchor problem)" >> "$D/build_result.txt"
+              fi
             fi
 
             # Black and orange touch buttons with Naruto icons
