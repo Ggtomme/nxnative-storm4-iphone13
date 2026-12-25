@@ -43,6 +43,11 @@ on:
         required: true
         type: boolean
         default: true
+      patch_mip_prefix:
+        description: "Let a texture with fewer mip levels over the same memory (the game uploads into one and samples the other) share the texture that got the upload, also when the memory pool can be read by the CPU. Fixes the black sky of the title screen if the cause is the two texture objects over one storage (ser 568 / 569)"
+        required: true
+        type: boolean
+        default: true
       use_glslc_play:
         description: "NVN shaders the game compiled while it was played on the iPhone (DM_GLSLC_CAPTURE): glslc_play_connections.zip in this repo, passed to the packer with --glslc-play for a second build. No file = nothing happens"
         required: true
@@ -702,6 +707,7 @@ jobs:
           CAPTURE_SHADERS: ${{ inputs.capture_shaders }}
           USE_CAP: ${{ inputs.use_captured_gl_shaders }}
           PATCH_GL: ${{ inputs.patch_gl_bc }}
+          PATCH_MIP: ${{ inputs.patch_mip_prefix }}
           INPUT_DEVICE: ${{ inputs.device }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
@@ -1111,6 +1117,28 @@ jobs:
           print("patched", path)
           NOBC_PATCH_PY_EOF
 
+          cat > "$GLPATCH/apply_mip_prefix.py" <<'MIP_PATCH_PY_EOF'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/gfx/nvn/nvn_mtl.m")
+          src = path.read_text(encoding="utf-8")
+          old = ("    if (!t->mem || !t->pool || !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||\n"
+                 "        (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||\n"
+                 "        t->d.target != NVN_TEXTURE_TARGET_2D || fmt_depth(t->d.format) ||")
+          new = ("    if (!t->mem || !t->pool ||\n"
+                 "        (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||\n"
+                 "        t->d.target != NVN_TEXTURE_TARGET_2D || fmt_depth(t->d.format) ||")
+          if "NVN mip prefix relaxed" in src:
+              print("already patched"); sys.exit(0)
+          n = src.count(old)
+          if n != 1:
+              print(f"PATCH ANCHOR PROBLEM (tex_mip_prefix): found {n} times"); sys.exit(2)
+          src = src.replace(old, new) + "\n// NVN mip prefix relaxed: tex_mip_prefix no longer needs a CPU_NO_ACCESS pool\n"
+          path.write_text(src, encoding="utf-8")
+          print("patched", path)
+          MIP_PATCH_PY_EOF
+
           cat > "$GLPATCH/nx_icons.h" <<'NX_ICONS_EOF'
           static inline CGPoint nxPt(CGPoint c, CGFloat s, CGFloat k, CGFloat x, CGFloat y) {   // icon-local (x, y) to a point, the icon turned by k radians
               return CGPointMake(c.x + s * (x * cos(k) - y * sin(k)), c.y + s * (x * sin(k) + y * cos(k)));
@@ -1493,7 +1521,7 @@ jobs:
           echo "GL capture: $CAP_COUNT GLSL files found" >> "$D/build_result.txt"
 
           # Run 2 only when it differs from run 1: GLSL files, saved shaders, the GL texture patch or the Naruto UI theme
-          if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
+          if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${PATCH_MIP:-true}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
             PROFILE_DIR="$GAME_DIR/${DM_GAME}_build/profile/${DM_GAME}"
             VER_DIR="$(find "$GAME_DIR/${DM_GAME}_build/extract" -maxdepth 1 -type d -name 'v*' | head -n 1)"
             echo "profile folder: $PROFILE_DIR"
@@ -1525,6 +1553,18 @@ jobs:
               fi
             else
               echo "GL BC patch: switched off" >> "$D/build_result.txt"
+            fi
+
+            # Mip-prefix sharing for CPU-readable pools (the title-screen sky texture)
+            if [[ "${PATCH_MIP:-true}" == "true" ]]; then
+              if python "$GLPATCH/apply_mip_prefix.py" dm/gfx/nvn/nvn_mtl.m 2>&1 | tee "$D/mip_prefix_patch.txt"; then
+                git diff -- dm/gfx/nvn/nvn_mtl.m > "$D/mip_prefix.diff" 2>&1 || true
+                echo "mip prefix patch: $(tail -n 1 "$D/mip_prefix_patch.txt")" >> "$D/build_result.txt"
+              else
+                echo "mip prefix patch: NOT applied (anchor problem in dm/gfx/nvn/nvn_mtl.m)" >> "$D/build_result.txt"
+              fi
+            else
+              echo "mip prefix patch: switched off" >> "$D/build_result.txt"
             fi
 
             # Black and orange touch buttons with Naruto icons
