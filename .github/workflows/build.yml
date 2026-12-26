@@ -48,6 +48,15 @@ on:
         required: true
         type: boolean
         default: true
+      ub_snap_max:
+        description: "Largest uniform buffer range (bytes) the app copies when the game submits its commands. Bigger ranges are read live from game memory, and the game may rewrite them before the GPU reads them (bone matrices of some characters, seen as broken models). 4096 is the original limit"
+        required: true
+        type: choice
+        default: "65536"
+        options:
+          - "65536"
+          - "16384"
+          - "4096"
       texinfo_all:
         description: "Diagnostics for the character select glitches: log the storage and levels of every texture (DM_NVN_TEXINFO=all, up to 4000 lines) so textures that share memory can be found. Makes log.txt large; leave it off for normal play"
         required: true
@@ -714,6 +723,7 @@ jobs:
           PATCH_GL: ${{ inputs.patch_gl_bc }}
           PATCH_MIP: ${{ inputs.patch_mip_prefix }}
           TEXINFO_ALL: ${{ inputs.texinfo_all }}
+          UB_SNAP_MAX: ${{ inputs.ub_snap_max }}
           INPUT_DEVICE: ${{ inputs.device }}
           WORKSPACE: ${{ github.workspace }}
         shell: bash
@@ -1170,6 +1180,24 @@ jobs:
           print("patched", path)
           TEXINFO_PATCH_PY_EOF
 
+          cat > "$GLPATCH/apply_ub_snap_max.py" <<'UBSNAP_PATCH_PY_EOF'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          value = int(sys.argv[2])
+          src = path.read_text(encoding="utf-8")
+          old = "UBQ_MAX = 4096,"
+          if f"UBQ_MAX = {value}," in src:
+              print("already patched"); sys.exit(0)
+          n = src.count(old)
+          if n != 1:
+              print(f"PATCH ANCHOR PROBLEM (UBQ_MAX): found {n} times"); sys.exit(2)
+          src = src.replace(old, f"UBQ_MAX = {value},")
+          path.write_text(src, encoding="utf-8")
+          print(f"UBQ_MAX raised to {value}")
+          UBSNAP_PATCH_PY_EOF
+
           cat > "$GLPATCH/nx_icons.h" <<'NX_ICONS_EOF'
           static inline CGPoint nxPt(CGPoint c, CGFloat s, CGFloat k, CGFloat x, CGFloat y) {   // icon-local (x, y) to a point, the icon turned by k radians
               return CGPointMake(c.x + s * (x * cos(k) - y * sin(k)), c.y + s * (x * sin(k) + y * cos(k)));
@@ -1555,7 +1583,7 @@ jobs:
           echo "GL capture: $CAP_COUNT GLSL files found" >> "$D/build_result.txt"
 
           # Run 2 only when it differs from run 1: GLSL files, saved shaders, the GL texture patch or the Naruto UI theme
-          if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${PATCH_MIP:-true}" == "true" || "${TEXINFO_ALL:-false}" == "true" || "${NARUTO_THEME:-true}" == "true" ]]; then
+          if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${PATCH_MIP:-true}" == "true" || "${TEXINFO_ALL:-false}" == "true" || "${UB_SNAP_MAX:-65536}" != "4096" || "${NARUTO_THEME:-true}" == "true" ]]; then
             PROFILE_DIR="$GAME_DIR/${DM_GAME}_build/profile/${DM_GAME}"
             VER_DIR="$(find "$GAME_DIR/${DM_GAME}_build/extract" -maxdepth 1 -type d -name 'v*' | head -n 1)"
             echo "profile folder: $PROFILE_DIR"
@@ -1599,6 +1627,15 @@ jobs:
               fi
             else
               echo "mip prefix patch: switched off" >> "$D/build_result.txt"
+            fi
+
+            # Bigger submit-time uniform snapshots (the game rewrites big uniform ranges right after submit)
+            if [[ "${UB_SNAP_MAX:-65536}" != "4096" ]]; then
+              if python "$GLPATCH/apply_ub_snap_max.py" dm/gfx/nvn/nvn_mtl.m "${UB_SNAP_MAX:-65536}" 2>&1 | tee "$D/ub_snap_max_patch.txt"; then
+                echo "uniform snapshot limit: $(tail -n 1 "$D/ub_snap_max_patch.txt")" >> "$D/build_result.txt"
+              else
+                echo "uniform snapshot limit: NOT applied (anchor problem in dm/gfx/nvn/nvn_mtl.m)" >> "$D/build_result.txt"
+              fi
             fi
 
             # Log every texture (character select diagnostics)
