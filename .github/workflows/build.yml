@@ -475,7 +475,7 @@ jobs:
           done
           # The graphics and host source code (text files only, each under 600 KB), so the rendering code itself can be read
           SRC_LIST="$RUNNER_TEMP/src_list.txt"
-          find dm/gfx dm/host dm/shader dm/tools -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.metal' -o -name '*.py' -o -name '*.md' -o -name '*.tsv' -o -name '*.inc' \) \
+          find dm/gfx dm/host dm/shader dm/tools dm/ios/Sources -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.h' -o -name '*.cpp' -o -name '*.metal' -o -name '*.py' -o -name '*.md' -o -name '*.tsv' -o -name '*.inc' -o -name '*.swift' \) \
             -size -600k ! -path '*/tests/*' ! -path '*/third_party/*' ! -path '*/vendor/*' 2>/dev/null | LC_ALL=C sort > "$SRC_LIST" || true
           echo "source files listed: $(wc -l < "$SRC_LIST" | tr -d ' ')"
           if [[ -s "$SRC_LIST" ]]; then
