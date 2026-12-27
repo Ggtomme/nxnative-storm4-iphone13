@@ -1181,21 +1181,20 @@ jobs:
           TEXINFO_PATCH_PY_EOF
 
           cat > "$GLPATCH/apply_ub_snap_max.py" <<'UBSNAP_PATCH_PY_EOF'
-          import sys
+          import re, sys
           from pathlib import Path
 
           path = Path(sys.argv[1])
           value = int(sys.argv[2])
           src = path.read_text(encoding="utf-8")
-          old = "UBQ_MAX = 4096,"
-          if f"UBQ_MAX = {value}," in src:
+          if re.search(rf"UBQ_MAX = {value}\b", src):
               print("already patched"); sys.exit(0)
-          n = src.count(old)
-          if n != 1:
-              print(f"PATCH ANCHOR PROBLEM (UBQ_MAX): found {n} times"); sys.exit(2)
-          src = src.replace(old, f"UBQ_MAX = {value},")
+          found = re.findall(r"UBQ_MAX = \d+", src)
+          if len(found) != 1:
+              print(f"PATCH ANCHOR PROBLEM (UBQ_MAX): found {len(found)} definitions"); sys.exit(2)
+          src = re.sub(r"UBQ_MAX = \d+", f"UBQ_MAX = {value}", src, count=1)
           path.write_text(src, encoding="utf-8")
-          print(f"UBQ_MAX raised to {value}")
+          print(f"UBQ_MAX raised to {value} (was: {found[0]})")
           UBSNAP_PATCH_PY_EOF
 
           cat > "$GLPATCH/nx_icons.h" <<'NX_ICONS_EOF'
