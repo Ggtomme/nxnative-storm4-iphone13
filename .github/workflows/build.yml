@@ -48,11 +48,16 @@ on:
         required: true
         type: boolean
         default: true
+      patch_bc_store:
+        description: "Fix for characters with wrong colours or holes: on GPUs without BC (A15 and older) textures the game uploads with the GPU are also written into the game's memory, so textures made there later do not show an earlier character's data"
+        required: true
+        type: boolean
+        default: true
       ub_snap_max:
-        description: "Largest uniform buffer range (bytes) the app copies when the game submits its commands. Bigger ranges are read live from game memory, and the game may rewrite them before the GPU reads them (bone matrices of some characters, seen as broken models). 4096 is the original limit"
+        description: "Largest uniform buffer range (bytes) copied when the game submits its commands. 4096 is the original value; bigger values did not fix the characters"
         required: true
         type: choice
-        default: "65536"
+        default: "4096"
         options:
           - "65536"
           - "16384"
@@ -504,6 +509,84 @@ jobs:
           # The same settings as the docs describe them, and the iOS side (Documents folder, env.txt)
           grep -rn -I -i -E 'env\.txt|Documents' dm/ios scripts --include='*.m' --include='*.swift' --include='*.py' 2>/dev/null | cut -c1-300 | head -n 300 > "$D/ios_documents_refs.txt" || true
           grep -rn -I -i -E 'NO_BC|BC texture|supportsBCTextureCompression|ASTC' dm --include='*.m' --include='*.c' --include='*.h' --include='*.py' 2>/dev/null | grep -v '/tests/' | cut -c1-300 | head -n 400 > "$D/bc_astc_refs.txt" || true
+
+      # Runs before the game is downloaded: if the source changed and the patch no longer fits, the build stops here within minutes
+      - name: Fix character textures on GPUs without BC (A15 and older)
+        if: ${{ inputs.patch_bc_store && inputs.device == 'iPhone 15 or older (BC fallback)' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          cat > "$RUNNER_TEMP/apply_bc_store.py" <<'BC_STORE_PY_EOF'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1] if len(sys.argv) > 1 else "dm/gfx/nvn/nvn_mtl.m")
+          src = path.read_text(encoding="utf-8")
+          if "nobc_store_back(" in src:
+              print("already patched"); sys.exit(0)
+
+          HELPER = r'''// No BC (A15 / A16): the game's GPU copies into a BC texture reach its storage too, as on a GPU with BC (gsb_store_buf). The no-BC paths of copy_b2t returned before that, so a texture
+          // object made afterwards over the same storage was filled from what the storage held before (Naruto x Boruto Connections: it uploads into one object and samples another one, over
+          // storage it uses again for each character). A package uploaded earlier from these bytes is no longer what they hold: uploaded again at its next look
+          static void nobc_store_back(const p_copy_b2t *c, id<MTLTexture> t, id<MTLBuffer> sb, uint64_t mo, unsigned level, unsigned slice, unsigned n, size_t row, size_t img) {
+              const tex_t *x = c->tex;
+              if (!gsb_target(x)) return;
+              gsb_store_buf(x, level, slice, n, &c->r, sb.gpuAddress + mo, row, img);
+              static uint64_t copies; copies++;
+              static uint64_t last_ser, last_gen;
+              if (last_ser == x->serial && last_gen == g_cbgen + 1) return;   // the other levels of the same texture
+              last_ser = x->serial; last_gen = g_cbgen + 1;
+              id<MTLTexture> root = t; while (root.parentTexture) root = root.parentTexture;
+              uintptr_t lo = (uintptr_t)x->mem, hi = lo + x->L.size; unsigned stale = 0;
+              uint64_t pkey = (uint64_t)(uintptr_t)x->pool;
+              os_unfair_lock_lock(&g_smu);
+              nvn_hmap *pm = nvn_hm_get(&g_pkg_share, &pkey);
+              for (uint32_t i = 0; pm && i < pm->cap; i++) {
+                  if (!pm->vals[i]) continue;
+                  NvPkg *pk = ((NvPkgRef *)(__bridge id)pm->vals[i])->pkg;
+                  if (!pk || pk->retired || pk->refused || pk->sparse || pk->ps || pk->tex == root || !pk->span || pk->mem >= hi || pk->mem + pk->size <= lo) continue;
+                  pk->span = NULL; pk->sub = 0; stale++;
+              }
+              os_unfair_lock_unlock(&g_smu);
+              static uint64_t stale_all; stale_all += stale;
+              if (stale) nvn_dirty_touch();   // whoever remembers "nothing written since" looks again
+              static uint64_t texs; texs++;
+              if (!(texs & (texs - 1))) MLOG("no BC: GPU copies into BC textures are written into their storage (%llu textures, %llu copies, %llu older uploads of the same bytes made again)",
+                                             (unsigned long long)texs, (unsigned long long)copies, (unsigned long long)stale_all);
+          }
+          '''
+          CALL = "nobc_store_back(c, t, sb, mo, level, is3d ? (unsigned)c->r.zoffset : layer0 + (unsigned)c->r.zoffset, (unsigned)nz, row, img);"
+
+          def rep(text, old, new, label):
+              n = text.count(old)
+              if n != 1:
+                  print(f"PATCH ANCHOR PROBLEM ({label}): found {n} times"); sys.exit(2)
+              return text.replace(old, new)
+
+          head = "static void copy_b2t(const p_copy_b2t *c, uint32_t size) {\n"
+          a = src.find(head)
+          if src.count(head) != 1:
+              print("PATCH ANCHOR PROBLEM (copy_b2t)"); sys.exit(2)
+          b = src.find("\n}\n", a)
+          body = src[a:b]
+          body = rep(body, "        defer_obj_release(tb);\n        return;\n    }\n    if (bc_unpack(",
+                     "        defer_obj_release(tb);\n        " + CALL + "\n        return;\n    }\n    if (bc_unpack(", "ASTC path")
+          body = rep(body, "(and remove from residency)\n        return;\n", "(and remove from residency)\n        " + CALL + "\n        return;\n", "decompressed path")
+          src = src[:a] + HELPER + body + src[b:]
+          # A BC texture uploaded from its storage for the first time: after the GPU's stores into those bytes, not before them
+          src = rep(src, "        pk = [NvPkg new];\n        pk->sparse = t->pool && nvn_sparse_pool(t->pool); pk->vgen",
+                    "        if (no_bc() && nvn_fmt_bc((uint32_t)t->d.format)) mtl_gpu_write_wait_tex(t);\n"
+                    "        pk = [NvPkg new];\n        pk->sparse = t->pool && nvn_sparse_pool(t->pool); pk->vgen", "first upload")
+          path.write_text(src, encoding="utf-8")
+          print("patched", path)
+          BC_STORE_PY_EOF
+          if ! python "$RUNNER_TEMP/apply_bc_store.py" dm/gfx/nvn/nvn_mtl.m 2>&1 | tee "$D/bc_store_patch.txt"; then
+            echo "::error::The character texture patch does not fit this version of the source. Send NxNative-Diagnostics.zip."
+            exit 1
+          fi
+          git diff -- dm/gfx/nvn/nvn_mtl.m > "$D/bc_store.diff" 2>&1 || true
 
       - name: Download game files and keys
         if: ${{ !inputs.diagnostics_only }}
@@ -1502,6 +1585,7 @@ jobs:
           unzip -l "$OUTPUT" > "$D/ipa_listing_run1.txt" 2>&1 || true
           cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
           echo "run 1 (plain build): ok" > "$D/build_result.txt"
+          echo "character texture patch: $(tail -n 1 "$D/bc_store_patch.txt" 2>/dev/null || echo "switched off")" >> "$D/build_result.txt"
           df -h "$RUNNER_TEMP" > "$D/disk_after_run1.txt" 2>&1 || true
 
           # File lists of the extracted game (names and sizes only, no game data): to see where the fonts and the texts are
@@ -1583,13 +1667,23 @@ jobs:
 
           # Run 2 only when it differs from run 1: GLSL files, saved shaders, the GL texture patch or the Naruto UI theme
           if [[ "$CAP_COUNT" -gt 0 || "$GLSLC_USED" -eq 1 || "${PATCH_GL:-true}" == "true" || "${PATCH_MIP:-true}" == "true" || "${TEXINFO_ALL:-false}" == "true" || "${UB_SNAP_MAX:-65536}" != "4096" || "${NARUTO_THEME:-true}" == "true" ]]; then
-            PROFILE_DIR="$GAME_DIR/${DM_GAME}_build/profile/${DM_GAME}"
-            VER_DIR="$(find "$GAME_DIR/${DM_GAME}_build/extract" -maxdepth 1 -type d -name 'v*' | head -n 1)"
+            # Where the packer kept its work folder (the name or layout can change with the game version): look, do not assume
+            find "$GAME_DIR" -maxdepth 3 -type d 2>/dev/null | head -n 300 > "$D/gamefiles_tree.txt" || true
+            WORK_DIR="$GAME_DIR/${DM_GAME}_build"
+            if [[ ! -d "$WORK_DIR/extract" ]]; then
+              ALT="$(find "$GAME_DIR" -maxdepth 2 -type d -name extract ! -path '*_survey*' 2>/dev/null | head -n 1 || true)"
+              if [[ -n "$ALT" ]]; then WORK_DIR="$(dirname "$ALT")"; fi
+            fi
+            PROFILE_DIR="$(find "$WORK_DIR/profile" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
+            if [[ -z "$PROFILE_DIR" ]]; then PROFILE_DIR="$WORK_DIR/profile/${DM_GAME}"; fi
+            mkdir -p "$PROFILE_DIR" 2>/dev/null || true
+            VER_DIR="$(find "$WORK_DIR/extract" -maxdepth 1 -type d -name 'v*' 2>/dev/null | head -n 1 || true)"
+            echo "work folder: $WORK_DIR"
             echo "profile folder: $PROFILE_DIR"
             echo "version folder: $VER_DIR"
             if [[ "$CAP_COUNT" -gt 0 ]]; then
               if [[ -z "$VER_DIR" ]]; then
-                echo "::error::No extracted version folder found: the GLSL files cannot be used."
+                echo "::warning::No extracted version folder found (see diag/gamefiles_tree.txt): the GLSL files cannot be used, the other patches still apply."
                 echo "GL capture: NOT used (no version folder)" >> "$D/build_result.txt"
               else
                 mkdir -p "$VER_DIR/gl_capture"
