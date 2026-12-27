@@ -92,6 +92,16 @@ on:
         required: true
         type: boolean
         default: false
+      button_skins:
+        description: "Button skins: the app reads folders of button pictures from Documents/ButtonSkins and has a Button skin row in the settings screen. button_skins.zip in the root of this repository is put into the app"
+        required: true
+        type: boolean
+        default: true
+      black_red_screen:
+        description: "Black settings screen with red frames"
+        required: true
+        type: boolean
+        default: true
       naruto_ui_theme:
         description: "Black and orange touch buttons, with Naruto icons (shuriken, kunai, spiral, flame) on A/B/X/Y"
         required: true
@@ -631,6 +641,294 @@ jobs:
           if ! python "$RUNNER_TEMP/apply_start_values.py" "${LOW_MEMORY_MODE:-true}" 2>&1 | tee "$D/start_values_patch.txt"; then
             echo "::error::The settings screen patch does not fit this version of the source. Send NxNative-Diagnostics.zip."
             exit 1
+          fi
+
+      # If this patch does not fit the source, the app is built without it: it must not stop the rest
+      - name: Button skins and the black and red settings screen
+        if: ${{ !inputs.diagnostics_only && (inputs.button_skins || inputs.black_red_screen) }}
+        env:
+          SKINS: ${{ inputs.button_skins }}
+          BLACK_RED: ${{ inputs.black_red_screen }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          UI="$RUNNER_TEMP/ui_patch"
+          mkdir -p "$D" "$UI/orig"
+          cat > "$UI/skin.m.txt" <<'SKIN_M_EOF'
+          // ---- Button skins ----
+          // A skin is a folder of pictures (PNG, JPEG, WebP or HEIC), one per control, in Documents/ButtonSkins or in the app's own ButtonSkins folder; the launcher's Button skin row picks it
+          // (Launcher.swift ButtonSkins, "user:<folder>" or "builtin:<folder>"). <control>_on is shown while the control is held. A control without a picture keeps its built-in look.
+          static NSString *const k_skin_names[SK_N] = {@"a", @"b", @"x", @"y", @"l3", @"r3", @"l", @"r", @"zl", @"zr", @"plus", @"minus", @"left", @"up", @"right", @"down", @"stick_ring", @"stick", @"menu"};
+          static NSDictionary<NSString *, NSString *> *skin_files(void) {   // lower-case name without extension → path
+              NSString *pick = [NSUserDefaults.standardUserDefaults stringForKey:@"DmButtonSkin.active"], *root = nil, *sub = nil;
+              if ([pick hasPrefix:@"user:"]) { root = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject; sub = [pick substringFromIndex:5]; }
+              else if ([pick hasPrefix:@"builtin:"]) { root = NSBundle.mainBundle.resourcePath; sub = [pick substringFromIndex:8]; }
+              if (!root || !sub.length) return nil;
+              NSString *dir = [[root stringByAppendingPathComponent:@"ButtonSkins"] stringByAppendingPathComponent:sub];
+              NSSet<NSString *> *kinds = [NSSet setWithArray:@[@"png", @"jpg", @"jpeg", @"webp", @"heic"]];
+              NSMutableDictionary<NSString *, NSString *> *files = [NSMutableDictionary dictionary];
+              for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:NULL])
+                  if ([kinds containsObject:f.pathExtension.lowercaseString]) files[f.stringByDeletingPathExtension.lowercaseString] = [dir stringByAppendingPathComponent:f];
+              return files;
+          }
+          static id skin_picture(NSString *path, CGFloat side) {   // decoded once, at most side pixels on its longer side
+              UIImage *im = path ? [UIImage imageWithContentsOfFile:path] : nil;
+              CGFloat w = im.size.width * im.scale, h = im.size.height * im.scale;
+              if (!im || w < 1 || h < 1) { if (path) LOG("front end: button skin picture cannot be read: %s", path.lastPathComponent.UTF8String); return nil; }
+              CGFloat k = MIN(1, side / MAX(w, h));
+              CGSize size = CGSizeMake(MAX(1, round(w * k)), MAX(1, round(h * k)));
+              UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat]; format.scale = 1; format.opaque = NO;
+              UIImage *drawn = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] imageWithActions:^(UIGraphicsImageRendererContext *c) { (void)c; [im drawInRect:CGRectMake(0, 0, size.width, size.height)]; }];
+              id picture = (__bridge id)drawn.CGImage;
+              return drawn.size.width > 0 ? picture : nil;   // drawn is used here, so it outlives the read of its picture
+          }
+          - (void)skinLoad {   // once, at the first refresh
+              _skinState = 1;
+              NSDictionary<NSString *, NSString *> *files = skin_files();
+              int n = 0;
+              for (int i = 0; i < SK_N; i++) @autoreleasepool {
+                  CGFloat side = i == SK_RING ? 768 : 384;
+                  id idle = skin_picture(files[k_skin_names[i]], side);
+                  if (!idle) continue;
+                  _skinIdle[i] = idle; _skinOn[i] = skin_picture(files[[k_skin_names[i] stringByAppendingString:@"_on"]], side);
+                  CALayer *l = [CALayer layer];
+                  l.contentsGravity = kCAGravityResizeAspect; l.minificationFilter = kCAFilterTrilinear; l.contents = idle;
+                  if (i == SK_MENU) [_menu.layer insertSublayer:l atIndex:0];
+                  else [_controls insertSublayer:l above:i == SK_RING ? _ring : i == SK_KNOB ? _knob : _key[i]];
+                  _skinLayer[i] = l; n++;
+              }
+              if (n) _skinState = 2;
+              LOG("front end: button skin %s: %d pictures", [NSUserDefaults.standardUserDefaults stringForKey:@"DmButtonSkin.active"].UTF8String ?: "none", n);
+          }
+          static void skin_hide(CAShapeLayer *l) {   // the built-in look under a picture
+              l.fillColor = UIColor.clearColor.CGColor; l.strokeColor = UIColor.clearColor.CGColor; l.shadowOpacity = 0;
+              for (CALayer *s in l.sublayers) s.hidden = YES;
+          }
+          - (void)skinPlace:(int)i centre:(CGPoint)c size:(CGSize)size held:(BOOL)on hidden:(BOOL)hidden {
+              CALayer *l = _skinLayer[i];
+              id want = on && _skinOn[i] ? _skinOn[i] : _skinIdle[i];
+              if (l.contents != want) l.contents = want;
+              l.bounds = CGRectMake(0, 0, size.width, size.height); l.position = c; l.hidden = hidden;
+              l.opacity = (float)(_padOpacity / 100.0);
+              CGFloat k = on ? (_skinOn[i] ? 0.96 : 0.88) : 1;
+              l.transform = CATransform3DMakeScale(k, k, 1);
+          }
+          - (void)skinRefresh:(uint64_t)held {   // inside refresh's transaction, after it set the built-in look
+              if (!_skinState) [self skinLoad];
+              if (_skinState != 2) return;
+              for (int b = 0; b < B_N; b++) {
+                  if (!_skinLayer[b]) continue;
+                  CAShapeLayer *k = _key[b];
+                  CGRect r = k.path ? CGPathGetBoundingBox(k.path) : CGRectZero;
+                  if (CGRectIsNull(r)) r = CGRectZero;
+                  CGPoint c = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r)); CGSize size = r.size;
+                  if (isDrop(b)) { CGFloat d = 2.24 * [self dropR:b]; c = [self dropCenter:b]; size = CGSizeMake(d, d); }
+                  else if (b != B_PLUS && b != B_MINUS) { CGFloat d = MAX(size.width, size.height); size = CGSizeMake(d, d); }
+                  skin_hide(k);
+                  [self skinPlace:b centre:c size:size held:(BOOL)((held >> b) & 1) hidden:k.hidden];
+              }
+              if (_skinLayer[SK_RING]) {
+                  CGFloat d = 2 * [self stickR:0]; skin_hide(_ring);
+                  [self skinPlace:SK_RING centre:[self stickCentre:0] size:CGSizeMake(d, d) held:NO hidden:_ring.hidden];
+              }
+              if (_skinLayer[SK_KNOB]) { skin_hide(_knob); [self skinPlace:SK_KNOB centre:_knob.position size:_knob.bounds.size held:_stick[0] != nil hidden:_knob.hidden]; }
+              if (_skinLayer[SK_MENU]) {
+                  CGRect r = _menu.bounds;
+                  if ([_menu imageForState:UIControlStateNormal]) [_menu setImage:nil forState:UIControlStateNormal];
+                  _menu.backgroundColor = UIColor.clearColor; _menu.layer.borderWidth = 0; _menu.layer.shadowOpacity = 0;
+                  [self skinPlace:SK_MENU centre:CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r)) size:r.size held:NO hidden:NO];
+              }
+          }
+          SKIN_M_EOF
+          cat > "$UI/skin.swift.txt" <<'SKIN_SWIFT_EOF'
+          /// Button skins: a folder of pictures per skin, in Documents/ButtonSkins (put there with the Files app) or in the app's own ButtonSkins folder.
+          /// The pick is kept in UserDefaults; the touch controls read the one in use when the game starts (DmGamepad.m skin_files).
+          enum ButtonSkins {
+              struct Skin: Identifiable, Equatable {
+                  let id: String      // "user:<folder>" or "builtin:<folder>"
+                  let name: String
+                  let folder: URL
+              }
+              static let pickKey = "DmButtonSkin.pick"
+              static let activeKey = "DmButtonSkin.active"
+              static let standard = "standard"
+              private static let kinds: Set<String> = ["png", "jpg", "jpeg", "webp", "heic"]
+              private static let names: Set<String> = ["a", "b", "x", "y", "l", "r", "zl", "zr", "l3", "r3", "plus", "minus", "up", "down", "left", "right", "stick", "stick_ring", "menu"]
+
+              static var userRoot: URL? {
+                  FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("ButtonSkins", isDirectory: true)
+              }
+
+              private static func contents(_ dir: URL) -> [URL] {
+                  (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+              }
+              private static func isPicture(_ file: URL) -> Bool {
+                  kinds.contains(file.pathExtension.lowercased()) && names.contains(file.deletingPathExtension().lastPathComponent.lowercased())
+              }
+              private static func skins(in root: URL?, kind: String) -> [Skin] {
+                  guard let root else { return [] }
+                  var found: [Skin] = []
+                  for dir in contents(root) {
+                      if contents(dir).contains(where: isPicture) {
+                          found.append(Skin(id: kind + ":" + dir.lastPathComponent, name: dir.lastPathComponent, folder: dir))
+                      } else {   // a zip opened in Files can put its folders one level deeper
+                          for sub in contents(dir) where contents(sub).contains(where: isPicture) {
+                              found.append(Skin(id: kind + ":" + dir.lastPathComponent + "/" + sub.lastPathComponent, name: sub.lastPathComponent, folder: sub))
+                          }
+                      }
+                  }
+                  return found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+              }
+              static func all() -> [Skin] {
+                  skins(in: userRoot, kind: "user") + skins(in: Bundle.main.resourceURL?.appendingPathComponent("ButtonSkins", isDirectory: true), kind: "builtin")
+              }
+
+              /// The folder and a note on its use, made when they are missing
+              static func prepare() {
+                  guard let root = userRoot else { return }
+                  try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                  let note = root.appendingPathComponent("HOW TO USE.txt")
+                  guard !FileManager.default.fileExists(atPath: note.path) else { return }
+                  let text = """
+                  วางโฟลเดอร์สกินไว้ในนี้ 1 โฟลเดอร์ = 1 สกิน แล้วเปิดเกม เลือกที่ช่อง Button skin
+                  ชื่อไฟล์รูป (PNG พื้นหลังโปร่งใส):
+                  A B X Y L R ZL ZR L3 R3 plus minus up down left right stick stick_ring menu
+                  เติม _on ท้ายชื่อ = รูปตอนกดค้าง เช่น A_on.png (ไม่ใส่ก็ได้)
+                  ปุ่มไหนไม่มีรูป จะใช้ปุ่มเดิมของแอป
+                  ขนาดแนะนำ: ปุ่มทั่วไป 288x288, plus/minus 300x168, stick 320x320, stick_ring 640x640
+                  """
+                  try? text.write(to: note, atomically: true, encoding: .utf8)
+              }
+
+              /// The pick when it is still there; before any pick, the first folder the player added, else the app's first skin
+              static func current(_ skins: [Skin]) -> String {
+                  if let pick = UserDefaults.standard.string(forKey: pickKey), pick == standard || skins.contains(where: { $0.id == pick }) { return pick }
+                  return skins.first?.id ?? standard
+              }
+              static func use(_ id: String) { UserDefaults.standard.set(id, forKey: activeKey) }
+
+              static func picture(_ skin: Skin, _ name: String) -> UIImage? {
+                  guard let file = contents(skin.folder).first(where: { isPicture($0) && $0.deletingPathExtension().lastPathComponent.lowercased() == name }) else { return nil }
+                  return UIImage(contentsOfFile: file.path)?.preparingThumbnail(of: CGSize(width: 132, height: 132))
+              }
+          }
+
+          private struct ButtonSkinRow: View {
+              @State private var skins: [ButtonSkins.Skin] = []
+              @State private var chosen = ButtonSkins.standard
+              @State private var preview: [UIImage] = []
+
+              private func show(_ id: String) {
+                  chosen = id
+                  ButtonSkins.use(id)
+                  if let skin = skins.first(where: { $0.id == id }) {
+                      preview = ["y", "x", "a", "b", "l", "r", "zl", "zr"].compactMap { ButtonSkins.picture(skin, $0) }
+                  } else {
+                      preview = []
+                  }
+                  fputs("launcher: button skin \(id)\n", stderr)
+              }
+              private func reload() {
+                  ButtonSkins.prepare()
+                  skins = ButtonSkins.all()
+                  show(ButtonSkins.current(skins))
+              }
+
+              var body: some View {
+                  VStack(alignment: .leading, spacing: 10) {
+                      HStack(spacing: 12) {
+                          RowLabel(icon: "paintpalette") {
+                              HStack(spacing: 6) {
+                                  Text("Button skin")
+                                  InfoButton(title: "Button skin", text: "เลือกหน้าตาปุ่มบนจอ อยากเพิ่มสกิน ให้วางโฟลเดอร์รูปไว้ใน ButtonSkins ในโฟลเดอร์ของเกม (แอป Files) แล้วกลับมาหน้านี้")
+                              }
+                          }
+                          Spacer(minLength: 8)
+                          Picker("Button skin", selection: Binding(get: { chosen }, set: { id in
+                              UserDefaults.standard.set(id, forKey: ButtonSkins.pickKey)
+                              show(id)
+                          })) {
+                              Text("Standard").tag(ButtonSkins.standard)
+                              ForEach(skins) { skin in Text(skin.name).tag(skin.id) }
+                          }
+                          .labelsHidden()
+                          .pickerStyle(.menu)
+                          .tint(.secondary)
+                      }
+                      if !preview.isEmpty {
+                          HStack(spacing: 8) {
+                              ForEach(Array(preview.enumerated()), id: \.offset) { item in
+                                  Image(uiImage: item.element).resizable().scaledToFit().frame(maxWidth: 44, maxHeight: 44)
+                              }
+                          }
+                          .accessibilityHidden(true)
+                      }
+                  }
+                  .onAppear { reload() }
+                  .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in reload() }
+              }
+          }
+
+          SKIN_SWIFT_EOF
+          cat > "$UI/apply_ui.py" <<'APPLY_UI_EOF'
+          import re, sys
+          from pathlib import Path
+
+          here, src_dir, skins, theme = Path(__file__).parent, Path(sys.argv[1]), sys.argv[2] == "true", sys.argv[3] == "true"
+          text = {n: (src_dir / n).read_text(encoding="utf-8") for n in ("DmGamepad.m", "Launcher.swift", "LauncherRow.swift")}
+
+          def rep(name, old, new):
+              n = text[name].count(old)
+              if n != 1:
+                  print(f"PATCH ANCHOR PROBLEM in {name}: {old.strip()[:60]!r} found {n} times"); sys.exit(2)
+              text[name] = text[name].replace(old, new)
+
+          if skins and "skinRefresh" not in text["DmGamepad.m"]:
+              rep("DmGamepad.m", "@implementation DmGamepad {\n",
+                  "enum { SK_RING = B_N, SK_KNOB, SK_MENU, SK_N };   // a button skin's pictures: the keys, the stick's base and knob, the menu button\n"
+                  "@implementation DmGamepad {\n"
+                  "    CALayer *_skinLayer[SK_N]; id _skinIdle[SK_N], _skinOn[SK_N]; int _skinState;   // the button skin (skinLoad): 0 not looked for yet, 1 none, 2 in use\n")
+              rep("DmGamepad.m", "- (void)refresh {", (here / "skin.m.txt").read_text(encoding="utf-8") + "- (void)refresh {")
+              end = "_knob.fillColor = (_stick[0] ? _cOn : _cIdle).CGColor;\n"
+              rep("DmGamepad.m", end + "    [CATransaction commit];\n", end + "    [self skinRefresh:all];\n    [CATransaction commit];\n")
+              rep("Launcher.swift", "private struct LauncherView: View {\n", (here / "skin.swift.txt").read_text(encoding="utf-8") + "private struct LauncherView: View {\n")
+              row = "                Box(inset: false) {\n                    AdvancedNavRow("
+              rep("Launcher.swift", row, "                Box { ButtonSkinRow() }\n" + row)
+
+          if theme and "crimson" not in text["LauncherRow.swift"]:
+              rep("LauncherRow.swift", "enum Surface {\n", "enum Surface {\n    static let crimson = Color(red: 0.86, green: 0.10, blue: 0.17)   // frames and accents\n")
+              for name, colour in (("ground", "red: 0.025, green: 0.02, blue: 0.028"), ("box", "red: 0.082, green: 0.066, blue: 0.076")):
+                  text["LauncherRow.swift"], n = re.subn(rf"    static let {name} = Color\(uiColor:[^\n]*\n", f"    static let {name} = Color({colour})\n", text["LauncherRow.swift"])
+                  if n != 1:
+                      print(f"PATCH ANCHOR PROBLEM in LauncherRow.swift: Surface.{name} found {n} times"); sys.exit(2)
+              box = "        .background(Surface.box, in: RoundedRectangle(cornerRadius: 14, style: .continuous))\n"
+              rep("LauncherRow.swift", box, box + "        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Surface.crimson.opacity(0.85), lineWidth: 1.2).allowsHitTesting(false))\n")
+              rep("Launcher.swift", "        .background(Surface.ground.ignoresSafeArea())\n",
+                  "        .background {\n"
+                  "            ZStack {\n"
+                  "                Surface.ground\n"
+                  "                RadialGradient(colors: [Surface.crimson.opacity(0.30), Color.clear], center: UnitPoint(x: 0.16, y: 0.42), startRadius: 0, endRadius: 420)\n"
+                  "            }\n"
+                  "            .ignoresSafeArea()\n"
+                  "        }\n"
+                  "        .overlay {\n"
+                  "            RoundedRectangle(cornerRadius: 46, style: .continuous).strokeBorder(Surface.crimson.opacity(0.9), lineWidth: 2)\n"
+                  "                .padding(5).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)\n"
+                  "        }\n"
+                  "        .tint(Surface.crimson)\n"
+                  "        .environment(\\.colorScheme, .dark)\n")
+
+          for n, t in text.items():
+              (src_dir / n).write_text(t, encoding="utf-8")
+          print(f"button skins {'on' if skins else 'off'}, black and red settings screen {'on' if theme else 'off'}")
+          APPLY_UI_EOF
+          for f in DmGamepad.m Launcher.swift LauncherRow.swift; do cp "dm/ios/Sources/$f" "$UI/orig/$f"; done
+          if python "$UI/apply_ui.py" dm/ios/Sources "$SKINS" "$BLACK_RED" 2>&1 | tee "$D/ui_patch.txt"; then
+            touch "$UI/applied"
+            git diff -- dm/ios/Sources > "$D/ui_patch.diff" 2>&1 || true
+          else
+            echo "::warning::The button skin / black and red screen patch does not fit this version of the source; the app is built without it. Send NxNative-Diagnostics.zip."
           fi
 
       - name: Download game files and keys
@@ -1626,7 +1924,22 @@ jobs:
           }
 
           echo "=== run 1: plain build ==="
-          if ! run_packer "$OUTPUT"; then
+          UI="$RUNNER_TEMP/ui_patch"
+          UI_STATE="$(tail -n 1 "$D/ui_patch.txt" 2>/dev/null || echo "switched off")"
+          RUN1_OK=0
+          if run_packer "$OUTPUT"; then
+            RUN1_OK=1
+          elif [[ -f "$UI/applied" ]] && grep -E '(DmGamepad\.m|Launcher(Row)?\.swift).*error:' "$RUNNER_TEMP/packer_try.log" > "$D/ui_compile_errors.txt"; then
+            # the button skin / screen patch does not compile here: put the original files back and build again
+            cat "$D/ui_compile_errors.txt"
+            cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run1_ui_failed.log"
+            echo "::warning::The button skin / black and red screen patch did not compile; building without it. Send NxNative-Diagnostics.zip."
+            for f in DmGamepad.m Launcher.swift LauncherRow.swift; do cp "$UI/orig/$f" "dm/ios/Sources/$f"; done
+            rm -f "$UI/applied"
+            UI_STATE="did not compile, left out (see ui_compile_errors.txt)"
+            if run_packer "$OUTPUT"; then RUN1_OK=1; fi
+          fi
+          if [[ "$RUN1_OK" -eq 0 ]]; then
             cp "$RUNNER_TEMP/packer_try.log" "$D/packer_run1_failed.log"
             echo "run 1 (plain build): failed (see packer_run1_failed.log)" > "$D/build_result.txt"
             exit 1
@@ -1636,6 +1949,7 @@ jobs:
           unzip -l "$OUTPUT" > "$D/ipa_listing_run1.txt" 2>&1 || true
           cp "$OUTPUT" "$RUNNER_TEMP/NxNative-plain.ipa"
           echo "run 1 (plain build): ok" > "$D/build_result.txt"
+          echo "button skins / black and red screen: $UI_STATE" >> "$D/build_result.txt"
           echo "character texture patch: $(tail -n 1 "$D/bc_store_patch.txt" 2>/dev/null || echo "switched off")" >> "$D/build_result.txt"
           df -h "$RUNNER_TEMP" > "$D/disk_after_run1.txt" 2>&1 || true
 
@@ -1846,6 +2160,40 @@ jobs:
           cat "$D/build_result.txt"
           ls -lh "$OUTPUT"
           unzip -l "$OUTPUT" > "$D/ipa_listing_final.txt" 2>&1 || true
+
+      - name: Put the button skins into the IPA
+        if: ${{ !inputs.diagnostics_only && inputs.button_skins }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          IPA="$RUNNER_TEMP/NxNative.ipa"
+          SRC="own_repo/button_skins.zip"
+          if [[ ! -f "$RUNNER_TEMP/ui_patch/applied" ]]; then
+            echo "The app was built without the button skin patch: nothing to add."
+            exit 0
+          fi
+          if [[ ! -f "$SRC" ]]; then
+            echo "::warning::No button_skins.zip in the root of this repository: the app has no skins of its own (folders in Documents/ButtonSkins still work)."
+            echo "button skins in the IPA: none (no button_skins.zip)" >> "$D/build_result.txt"
+            exit 0
+          fi
+          W="$RUNNER_TEMP/skins_in"
+          rm -rf "$W"
+          mkdir -p "$W/zip" "$W/ipa"
+          unzip -q -o "$SRC" -d "$W/zip"
+          unzip -Z1 "$IPA" > "$W/list.txt"
+          APP="$(grep -m 1 -E '^Payload/[^/]+\.app/' "$W/list.txt" | cut -d/ -f1,2)"
+          DEST="$W/ipa/$APP/ButtonSkins"
+          mkdir -p "$DEST"
+          N=0
+          while IFS= read -r dir; do
+            mkdir -p "$DEST/$(basename "$dir")"
+            find "$dir" -maxdepth 1 -type f -iname '*.png' ! -name '._*' -exec cp {} "$DEST/$(basename "$dir")/" \;
+            N=$((N + 1))
+          done < <(find "$W/zip" -type f -iname '*.png' ! -path '*/__MACOSX/*' ! -name '._*' -exec dirname {} \; | sort -u)
+          (cd "$W/ipa" && zip -q -r "$IPA" "$APP/ButtonSkins")
+          echo "button skins in the IPA: $N" | tee -a "$D/build_result.txt"
 
       - name: Prepare RomFS as one file (no parts, no zip)
         if: ${{ !inputs.diagnostics_only && !inputs.ipa_only }}
