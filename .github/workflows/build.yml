@@ -17,7 +17,7 @@ on:
         type: string
         default: "0100FA10190A0000"
       low_memory_mode:
-        description: "true = lock handheld mode and no upscale into the app (safest for 4 GB of RAM). false = bake neither, so operation mode and upscaling (Standard / MetalFX) can be changed in Advanced settings. The frame rate has its own option (fps_mode)"
+        description: "true = the app starts in handheld mode (safest for 4 GB of RAM). false = it starts in the mode the game sets (docked: sharper, heavier). Either way Console mode, Upscaling and the FPS counter can be changed in the settings screen"
         required: true
         type: choice
         default: "true"
@@ -25,7 +25,7 @@ on:
           - "true"
           - "false"
       fps_mode:
-        description: "Frame rate: 30 locked, 60 (heavier on an iPhone 13), or leave it to the app so it can be changed in Advanced settings"
+        description: "Frame rate setting baked into the app. It has no effect in Connections (the game keeps its own 30 fps); leave it as it is"
         required: true
         type: choice
         default: "30 locked"
@@ -587,6 +587,51 @@ jobs:
             exit 1
           fi
           git diff -- dm/gfx/nvn/nvn_mtl.m > "$D/bc_store.diff" 2>&1 || true
+
+      # The rows stay free to change: only what they start with (and go back to on Reset) is set here
+      - name: Starting values of the settings screen (handheld, FPS counter on), not locked
+        if: ${{ !inputs.diagnostics_only }}
+        env:
+          LOW_MEMORY_MODE: ${{ inputs.low_memory_mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/diag"
+          mkdir -p "$D"
+          cat > "$RUNNER_TEMP/apply_start_values.py" <<'START_PY_EOF'
+          import sys
+          from pathlib import Path
+
+          path = Path("dm/ios/Sources/LauncherSettings.swift")
+          src = path.read_text(encoding="utf-8")
+          start = {"DM_SHOW_FPS": "1"}
+          if sys.argv[1] == "true":
+              start["DM_OPMODE"] = "0"
+          table = ", ".join(f'"{k}": "{v}"' for k, v in sorted(start.items()))
+          for old, new in [
+              ("    let env, kind, label, note, def: String\n",
+               "    let env, kind, label, note: String\n    var def: String\n"),
+              ("        self.defaults = defaults\n        self.settings = settings\n",
+               "        self.defaults = defaults\n"
+               f"        let startValues: [String: String] = [{table}]\n"
+               "        let settings: [Setting] = settings.map { row in\n"
+               "            var s = row\n"
+               "            if let v = startValues[s.env], s.accepts(v) { s.def = v }\n"
+               "            return s\n"
+               "        }\n"
+               "        self.settings = settings\n"),
+          ]:
+              n = src.count(old)
+              if n != 1:
+                  print(f"PATCH ANCHOR PROBLEM: {old.strip()[:50]!r} found {n} times"); sys.exit(2)
+              src = src.replace(old, new)
+          path.write_text(src, encoding="utf-8")
+          print("starting values:", table)
+          START_PY_EOF
+          if ! python "$RUNNER_TEMP/apply_start_values.py" "${LOW_MEMORY_MODE:-true}" 2>&1 | tee "$D/start_values_patch.txt"; then
+            echo "::error::The settings screen patch does not fit this version of the source. Send NxNative-Diagnostics.zip."
+            exit 1
+          fi
 
       - name: Download game files and keys
         if: ${{ !inputs.diagnostics_only }}
@@ -1516,7 +1561,6 @@ jobs:
           # Settings baked into the app. DM_PROF_TEX_BC_CPU was removed: it is not a setting of the source.
           # BC textures on a GPU without BC (A15 and older) are already stored as ASTC by default, so nothing is needed for that.
           : > "$ENVF"
-          echo "DM_SHOW_FPS=1" >> "$ENVF"
           if [[ "${TEXINFO_ALL:-false}" == "true" ]]; then
             echo "DM_NVN_TEXINFO=all" >> "$ENVF"
           fi
@@ -1524,12 +1568,7 @@ jobs:
             echo "DM_GL_CAPTURE=gl_capture" >> "$ENVF"
           fi
 
-          if [[ "${LOW_MEMORY_MODE:-false}" == "true" ]]; then
-            cat <<'EOF' >> "$ENVF"
-          DM_OPMODE=0
-          DM_PRESENT_UPSCALE=off
-          EOF
-          fi
+          # Console mode, Upscaling and the FPS counter are not baked: a baked value locks its row in the settings screen (see the step that sets the starting values)
           case "${FPS_MODE:-30 locked}" in
             "30 locked") echo "DM_FPS_TARGET=30" >> "$ENVF" ;;
             "60") echo "DM_FPS_TARGET=60" >> "$ENVF" ;;
