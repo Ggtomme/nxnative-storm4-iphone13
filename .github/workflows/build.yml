@@ -644,7 +644,19 @@ jobs:
           )"
 
             echo "Downloading to $output ..."
-            gdown "$file_id" -O "$output"
+            # The network of the build machine can drop for a while: try again with longer waits
+            local try ok=0
+            for try in 1 2 3 4 5 6; do
+              if gdown "$file_id" -O "$output"; then ok=1; break; fi
+              if [[ "$try" -lt 6 ]]; then
+                echo "::warning::Download attempt $try of 6 failed; trying again in $((try * 30)) seconds."
+                sleep $((try * 30))
+              fi
+            done
+            if [[ "$ok" -ne 1 ]]; then
+              echo "::error::Google Drive download failed 6 times (network or Drive quota, see the message above)."
+              exit 1
+            fi
 
             if [[ "$output" != */ && ! -s "$output" ]]; then
               echo "::error::Downloaded file is empty."
